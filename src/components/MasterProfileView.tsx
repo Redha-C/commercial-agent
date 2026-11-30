@@ -1,0 +1,381 @@
+import { useState } from 'react';
+import { Check, Loader2, Plus, Save, Trash2 } from 'lucide-react';
+import type { ExperienceItem, MasterProfile } from '../shared/types';
+
+interface MasterProfileViewProps {
+  profile: MasterProfile;
+  onSave: (updated: MasterProfile) => Promise<void>;
+}
+
+export function MasterProfileView({ profile, onSave }: MasterProfileViewProps) {
+  const [draft, setDraft] = useState<MasterProfile>(profile);
+  const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onSave(draft);
+      setSavedNotice(true);
+      setTimeout(() => setSavedNotice(false), 2200);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateExperience = (index: number, patch: Partial<ExperienceItem>) => {
+    setDraft((prev) => ({
+      ...prev,
+      experiences: prev.experiences.map((exp, idx) => (idx === index ? { ...exp, ...patch } : exp)),
+    }));
+  };
+
+  const addExperience = () => {
+    setDraft((prev) => ({
+      ...prev,
+      experiences: [
+        {
+          id: `exp-${Date.now()}`,
+          role: 'Senior Freelance Data Engineer',
+          client: 'Client Name',
+          period: '2024 – 2025',
+          location: 'Paris / Remote',
+          stack: ['Python', 'SQL', 'dbt', 'Airflow'],
+          bullets: ['Delivered production data pipelines with measurable SLA and cost improvements.'],
+        },
+        ...prev.experiences,
+      ],
+    }));
+  };
+
+  const removeExperience = (index: number) => {
+    setDraft((prev) => ({
+      ...prev,
+      experiences: prev.experiences.filter((_, idx) => idx !== index),
+    }));
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E2E8F0] pb-4">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">
+            Master Data Engineer Profile
+          </h1>
+          <p className="mt-1 text-xs text-[#64748B]">
+            Canonical source of truth used by the tailoring agent—every tailored CV and diff highlight is strictly grounded in these facts.
+          </p>
+        </div>
+
+        <button
+          type="submit"
+          disabled={saving}
+          className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#1D4ED8] px-5 py-2 text-xs font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-60"
+        >
+          {saving ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              Saving Profile…
+            </>
+          ) : savedNotice ? (
+            <>
+              <Check className="h-4 w-4" aria-hidden="true" />
+              Profile Saved
+            </>
+          ) : (
+            <>
+              <Save className="h-4 w-4" aria-hidden="true" />
+              Save Master Profile
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Identity & Commercial Terms */}
+      <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 sm:p-6">
+        <h2 className="text-sm font-semibold text-[#0F172A]">Identity & Commercial Terms</h2>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div>
+            <label className="block text-xs font-medium text-[#475569]">Full Name</label>
+            <input
+              type="text"
+              required
+              value={draft.fullName}
+              onChange={(e) => setDraft({ ...draft, fullName: e.target.value })}
+              className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-medium text-[#475569]">Headline</label>
+            <input
+              type="text"
+              value={draft.title}
+              onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+              className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#475569]">Email</label>
+            <input
+              type="email"
+              value={draft.email}
+              onChange={(e) => setDraft({ ...draft, email: e.target.value })}
+              className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#475569]">Phone</label>
+            <input
+              type="text"
+              value={draft.phone}
+              onChange={(e) => setDraft({ ...draft, phone: e.target.value })}
+              className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-mono text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#475569]">Location</label>
+            <input
+              type="text"
+              value={draft.location}
+              onChange={(e) => setDraft({ ...draft, location: e.target.value })}
+              className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#475569]">Target TJM (€/day)</label>
+            <input
+              type="number"
+              min={200}
+              max={2500}
+              value={draft.targetTjm}
+              onChange={(e) => setDraft({ ...draft, targetTjm: Number(e.target.value) || 0 })}
+              className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#475569]">Minimum TJM (€/day)</label>
+            <input
+              type="number"
+              min={200}
+              max={2500}
+              value={draft.minTjm}
+              onChange={(e) => setDraft({ ...draft, minTjm: Number(e.target.value) || 0 })}
+              className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#475569]">Availability</label>
+            <input
+              type="text"
+              value={draft.availability}
+              onChange={(e) => setDraft({ ...draft, availability: e.target.value })}
+              className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-medium text-[#475569]">Remote / Hybrid Policy</label>
+            <input
+              type="text"
+              value={draft.remotePreference}
+              onChange={(e) => setDraft({ ...draft, remotePreference: e.target.value })}
+              className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#475569]">Languages</label>
+            <input
+              type="text"
+              value={draft.languages}
+              onChange={(e) => setDraft({ ...draft, languages: e.target.value })}
+              className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <label className="block text-xs font-medium text-[#475569]">Baseline Executive Summary</label>
+          <textarea
+            rows={3}
+            value={draft.summary}
+            onChange={(e) => setDraft({ ...draft, summary: e.target.value })}
+            className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm leading-relaxed text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+          />
+        </div>
+      </section>
+
+      {/* Technical Stack Groups */}
+      <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 sm:p-6">
+        <h2 className="text-sm font-semibold text-[#0F172A]">Technical Stack Categories</h2>
+        <p className="mt-1 text-xs text-[#64748B]">
+          Comma-separated skills per domain. The CV agent automatically reorders these to match each Collective.work role.
+        </p>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          {draft.skillGroups.map((group, idx) => (
+            <div key={idx} className="space-y-1.5">
+              <input
+                type="text"
+                value={group.category}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    skillGroups: prev.skillGroups.map((g, i) =>
+                      i === idx ? { ...g, category: e.target.value } : g
+                    ),
+                  }))
+                }
+                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+              />
+              <textarea
+                rows={2}
+                value={group.items.join(', ')}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    skillGroups: prev.skillGroups.map((g, i) =>
+                      i === idx
+                        ? {
+                            ...g,
+                            items: e.target.value
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                          }
+                        : g
+                    ),
+                  }))
+                }
+                className="w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs text-[#334155] focus:border-[#1D4ED8] focus:outline-none"
+              />
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Freelance Mission History */}
+      <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 sm:p-6">
+        <div className="flex items-center justify-between gap-3 border-b border-[#E2E8F0] pb-3">
+          <div>
+            <h2 className="text-sm font-semibold text-[#0F172A]">Freelance & Engineering Missions</h2>
+            <p className="mt-0.5 text-xs text-[#64748B]">
+              One achievement per line in the impact bullets box.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={addExperience}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC]"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Add Mission
+          </button>
+        </div>
+
+        <div className="divide-y divide-[#E2E8F0]">
+          {draft.experiences.map((exp, idx) => (
+            <div key={exp.id} className="space-y-3 py-5 first:pt-4 last:pb-0">
+              <div className="flex items-start justify-between gap-3">
+                <div className="grid flex-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <input
+                    type="text"
+                    value={exp.role}
+                    onChange={(e) => updateExperience(idx, { role: e.target.value })}
+                    placeholder="Role Title"
+                    className="rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-medium text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={exp.client}
+                    onChange={(e) => updateExperience(idx, { client: e.target.value })}
+                    placeholder="Client / Company"
+                    className="rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={exp.period}
+                    onChange={(e) => updateExperience(idx, { period: e.target.value })}
+                    placeholder="Period"
+                    className="rounded-lg border border-[#CBD5E1] px-3 py-2 font-mono text-xs text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={exp.location}
+                    onChange={(e) => updateExperience(idx, { location: e.target.value })}
+                    placeholder="Location"
+                    className="rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeExperience(idx)}
+                  aria-label="Remove mission experience"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+
+              <input
+                type="text"
+                value={exp.stack.join(', ')}
+                onChange={(e) =>
+                  updateExperience(idx, {
+                    stack: e.target.value
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean),
+                  })
+                }
+                placeholder="Stack (comma separated)"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 font-mono text-xs text-[#334155] focus:border-[#1D4ED8] focus:outline-none"
+              />
+
+              <textarea
+                rows={4}
+                value={exp.bullets.join('\n')}
+                onChange={(e) =>
+                  updateExperience(idx, {
+                    bullets: e.target.value.split('\n').filter((line) => line.trim().length > 0),
+                  })
+                }
+                className="w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs leading-relaxed text-[#1E293B] focus:border-[#1D4ED8] focus:outline-none"
+              />
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Certifications & Education */}
+      <section className="grid gap-4 rounded-xl border border-[#E2E8F0] bg-white p-5 sm:grid-cols-2 sm:p-6">
+        <div>
+          <label className="block text-xs font-semibold text-[#0F172A]">
+            Certifications (one per line)
+          </label>
+          <textarea
+            rows={3}
+            value={draft.certifications.join('\n')}
+            onChange={(e) =>
+              setDraft({
+                ...draft,
+                certifications: e.target.value
+                  .split('\n')
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              })
+            }
+            className="mt-2 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs leading-relaxed text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-[#0F172A]">Education</label>
+          <textarea
+            rows={3}
+            value={draft.education}
+            onChange={(e) => setDraft({ ...draft, education: e.target.value })}
+            className="mt-2 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs leading-relaxed text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
+          />
+        </div>
+      </section>
+    </form>
+  );
+}

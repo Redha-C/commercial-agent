@@ -1,0 +1,6 @@
+{
+  "name": "MissionDesk",
+  "description": "Commercial freelance agent workspace for Senior Data Engineers sourcing Collective.work missions, generating tailored ATS PDF CVs with diff highlights, validating applications on mobile with WhatsApp alerts, and exporting a two-environment VPS deployment kit.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
