@@ -25,14 +25,36 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      Accept: 'application/json',
       ...(init?.headers ?? {}),
     },
   });
 
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(payload?.error || `Request failed (${response.status})`);
+  const text = await response.text();
+  let payload: unknown = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      if (!response.ok) {
+        throw new Error(`Request failed (${response.status})`);
+      }
+      throw new Error('Server returned an unexpected non-JSON response. Please retry.');
+    }
   }
+
+  if (!response.ok) {
+    const errMsg =
+      payload && typeof payload === 'object' && 'error' in payload && typeof (payload as { error?: unknown }).error === 'string'
+        ? (payload as { error: string }).error
+        : `Request failed (${response.status})`;
+    throw new Error(errMsg);
+  }
+
+  if (payload === null) {
+    throw new Error('Server returned an empty response.');
+  }
+
   return payload as T;
 }
 
@@ -48,6 +70,17 @@ export async function updateProfile(profile: MasterProfile): Promise<MasterProfi
   return requestJson('/api/profile', {
     method: 'PUT',
     body: JSON.stringify(profile),
+  });
+}
+
+export async function importProfileFromCv(input: {
+  fileBase64?: string;
+  mimeType?: string;
+  rawText?: string;
+}): Promise<{ profile: MasterProfile }> {
+  return requestJson('/api/profile/import-cv', {
+    method: 'POST',
+    body: JSON.stringify(input),
   });
 }
 

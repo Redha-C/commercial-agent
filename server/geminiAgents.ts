@@ -442,3 +442,172 @@ function normalizeDiffs(diffs: DiffHighlight[] | undefined): DiffHighlight[] {
     rationale: d.rationale || '',
   }));
 }
+
+const MASTER_PROFILE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    fullName: { type: Type.STRING },
+    title: { type: Type.STRING },
+    email: { type: Type.STRING },
+    phone: { type: Type.STRING },
+    location: { type: Type.STRING },
+    remotePreference: { type: Type.STRING },
+    targetTjm: { type: Type.INTEGER },
+    minTjm: { type: Type.INTEGER },
+    availability: { type: Type.STRING },
+    languages: { type: Type.STRING },
+    linkedinUrl: { type: Type.STRING },
+    summary: { type: Type.STRING },
+    preferredRoles: { type: Type.ARRAY, items: { type: Type.STRING } },
+    skillGroups: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          category: { type: Type.STRING },
+          items: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: ['category', 'items'],
+      },
+    },
+    experiences: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          role: { type: Type.STRING },
+          client: { type: Type.STRING },
+          period: { type: Type.STRING },
+          location: { type: Type.STRING },
+          stack: { type: Type.ARRAY, items: { type: Type.STRING } },
+          bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: ['role', 'client', 'period', 'location', 'stack', 'bullets'],
+      },
+    },
+    certifications: { type: Type.ARRAY, items: { type: Type.STRING } },
+    education: { type: Type.STRING },
+  },
+  required: [
+    'fullName',
+    'title',
+    'email',
+    'phone',
+    'location',
+    'remotePreference',
+    'targetTjm',
+    'minTjm',
+    'availability',
+    'languages',
+    'linkedinUrl',
+    'summary',
+    'preferredRoles',
+    'skillGroups',
+    'experiences',
+    'certifications',
+    'education',
+  ],
+};
+
+export async function extractMasterProfileFromCv(
+  input: { fileBase64?: string; mimeType?: string; rawText?: string },
+  existing: MasterProfile
+): Promise<MasterProfile> {
+  const ai = getGeminiClient();
+
+  const instructionText = [
+    `Extract a complete, structured Senior Freelance Data Engineer Master Profile from the provided CV.`,
+    `RULES:`,
+    `- Extract every real detail faithfully from the CV: full name, headline/title, email, phone, location, languages, LinkedIn URL, executive summary, categorized technical skill groups (3-5 clean categories), ALL work/freelance missions in reverse chronological order with concrete achievement bullets and tech stack, certifications, and education.`,
+    `- Never invent employers, dates, certifications, or metrics not present in the CV.`,
+    `- If TJM (daily rate in EUR), availability, or remote preference are not explicitly stated in the CV, preserve these defaults: targetTjm=${existing.targetTjm}, minTjm=${existing.minTjm}, availability="${existing.availability}", remotePreference="${existing.remotePreference}".`,
+    `- Keep the language natural and crisp (preserve technical terms accurately).`,
+  ].join('\n');
+
+  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+
+  if (input.fileBase64 && input.mimeType === 'application/pdf') {
+    parts.push({
+      inlineData: {
+        mimeType: 'application/pdf',
+        data: input.fileBase64,
+      },
+    });
+    parts.push({ text: instructionText });
+  } else {
+    const cvText =
+      input.rawText?.trim() ||
+      (input.fileBase64 ? Buffer.from(input.fileBase64, 'base64').toString('utf-8').trim() : '');
+    if (!cvText) {
+      throw new Error('CV content is empty.');
+    }
+    parts.push({
+      text: `${instructionText}\n\nCV CONTENT:\n${cvText.slice(0, 80_000)}`,
+    });
+  }
+
+  const response = await ai.models.generateContent({
+    model: MODEL,
+    contents: { parts },
+    config: {
+      responseMimeType: 'application/json',
+      responseSchema: MASTER_PROFILE_SCHEMA,
+    },
+  });
+
+  const parsed = JSON.parse((response.text ?? '{}').trim()) as Omit<MasterProfile, 'experiences'> & {
+    experiences: Array<{
+      role: string;
+      client: string;
+      period: string;
+      location: string;
+      stack: string[];
+      bullets: string[];
+    }>;
+  };
+
+  const targetTjm =
+    Number.isFinite(Number(parsed.targetTjm)) && Number(parsed.targetTjm) >= 200
+      ? Math.round(Number(parsed.targetTjm))
+      : existing.targetTjm;
+  const minTjm =
+    Number.isFinite(Number(parsed.minTjm)) && Number(parsed.minTjm) >= 200
+      ? Math.round(Number(parsed.minTjm))
+      : existing.minTjm;
+
+  return {
+    fullName: (parsed.fullName || existing.fullName).trim(),
+    title: (parsed.title || existing.title).trim(),
+    email: (parsed.email || '').trim(),
+    phone: (parsed.phone || '').trim(),
+    location: (parsed.location || existing.location).trim(),
+    remotePreference: (parsed.remotePreference || existing.remotePreference).trim(),
+    targetTjm,
+    minTjm,
+    availability: (parsed.availability || existing.availability).trim(),
+    languages: (parsed.languages || existing.languages).trim(),
+    linkedinUrl: parsed.linkedinUrl ? sanitizeHttpUrl(parsed.linkedinUrl) ?? '' : '',
+    summary: (parsed.summary || '').trim(),
+    preferredRoles:
+      Array.isArray(parsed.preferredRoles) && parsed.preferredRoles.length > 0
+        ? parsed.preferredRoles
+        : existing.preferredRoles,
+    skillGroups:
+      Array.isArray(parsed.skillGroups) && parsed.skillGroups.length > 0
+        ? parsed.skillGroups
+        : existing.skillGroups,
+    experiences: Array.isArray(parsed.experiences)
+      ? parsed.experiences.map((exp, idx) => ({
+          id: `exp-import-${idx + 1}`,
+          role: exp.role || '',
+          client: exp.client || '',
+          period: exp.period || '',
+          location: exp.location || '',
+          stack: Array.isArray(exp.stack) ? exp.stack : [],
+          bullets: Array.isArray(exp.bullets) ? exp.bullets : [],
+        }))
+      : [],
+    certifications: Array.isArray(parsed.certifications) ? parsed.certifications : [],
+    education: (parsed.education || '').trim(),
+  };
+}

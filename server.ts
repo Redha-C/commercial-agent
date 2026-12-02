@@ -18,6 +18,7 @@ import {
 } from './server/db.ts';
 import {
   discoverCollectiveMissions,
+  extractMasterProfileFromCv,
   importMissionFromUrlOrBrief,
   reviseCvForMission,
   tailorCvForMission,
@@ -38,7 +39,7 @@ const isProd = process.env.NODE_ENV === 'production';
 async function startServer() {
   const app = express();
   app.set('trust proxy', true);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '8mb' }));
 
   // Health & integration configuration status (booleans only, never secrets)
   app.get('/api/status', (req, res) => {
@@ -78,6 +79,51 @@ async function startServer() {
     };
     const saved = saveMasterProfile(merged);
     res.json(saved);
+  });
+
+  // Pre-fill Master Profile from an existing CV (PDF or plain text/Markdown)
+  app.post('/api/profile/import-cv', async (req, res) => {
+    try {
+      const fileBase64 = typeof req.body?.fileBase64 === 'string' ? req.body.fileBase64.trim() : '';
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : '';
+      const rawText = typeof req.body?.rawText === 'string' ? req.body.rawText.trim() : '';
+
+      if (!fileBase64 && !rawText) {
+        res.status(400).json({ error: 'Upload a PDF/text CV file or paste your CV text.' });
+        return;
+      }
+
+      const allowedMimes = new Set(['application/pdf', 'text/plain', 'text/markdown']);
+      if (fileBase64) {
+        if (!allowedMimes.has(mimeType)) {
+          res.status(400).json({ error: 'Only PDF, TXT, or Markdown (.md) CV files are supported.' });
+          return;
+        }
+        const approxBytes = Math.floor((fileBase64.length * 3) / 4);
+        if (approxBytes > 5 * 1024 * 1024) {
+          res.status(400).json({ error: 'CV file must be 5 MB or smaller.' });
+          return;
+        }
+      } else if (rawText.length > 80_000) {
+        res.status(400).json({ error: 'Pasted CV text is too long (max 80,000 characters).' });
+        return;
+      }
+
+      const existing = getMasterProfile();
+      const extracted = await extractMasterProfileFromCv(
+        {
+          fileBase64: fileBase64 || undefined,
+          mimeType: mimeType || undefined,
+          rawText: rawText || undefined,
+        },
+        existing
+      );
+
+      res.json({ profile: extracted });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to parse CV.';
+      res.status(502).json({ error: message });
+    }
   });
 
   // Mission list & detail
@@ -304,6 +350,11 @@ async function startServer() {
     const updated = updateMissionStatus(mission.id, 'skipped');
     logAuditEvent(mission.id, 'mission_skipped', `Marked "${mission.title}" as skipped.`);
     res.json(updated);
+  });
+
+  // Never let unmatched /api/* routes fall through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   // Mount Vite middleware in dev or serve built dist/ in production

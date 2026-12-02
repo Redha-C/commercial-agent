@@ -75,10 +75,15 @@ export default function App() {
         fetchProfile(),
         fetchMissions(),
       ]);
-      setIntegrations(statusRes.integrations);
-      setProfile(profileRes);
-      setMissions(missionsRes.missions);
-      setSelectedMissionId((prev) => prev ?? missionsRes.missions[0]?.id ?? null);
+      if (statusRes?.integrations) {
+        setIntegrations(statusRes.integrations);
+      }
+      if (profileRes && typeof profileRes.fullName === 'string') {
+        setProfile(profileRes);
+      }
+      const nextMissions = Array.isArray(missionsRes?.missions) ? missionsRes.missions : [];
+      setMissions(nextMissions);
+      setSelectedMissionId((prev) => prev ?? nextMissions[0]?.id ?? null);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to load workspace data.');
     } finally {
@@ -97,7 +102,9 @@ export default function App() {
       if (document.visibilityState !== 'visible') return;
       try {
         const latest = await fetchMissions();
-        setMissions(latest.missions);
+        if (Array.isArray(latest?.missions)) {
+          setMissions(latest.missions);
+        }
       } catch {
         // Silent background refresh
       }
@@ -106,31 +113,40 @@ export default function App() {
   }, [integrations?.telegramMode]);
 
   const upsertMission = useCallback((updated: Mission) => {
+    if (!updated || !updated.id) return;
     setMissions((prev) => {
-      const exists = prev.some((m) => m.id === updated.id);
-      if (!exists) return [updated, ...prev];
-      return prev.map((m) => (m.id === updated.id ? updated : m));
+      const list = Array.isArray(prev) ? prev : [];
+      const exists = list.some((m) => m.id === updated.id);
+      if (!exists) return [updated, ...list];
+      return list.map((m) => (m.id === updated.id ? updated : m));
     });
   }, []);
 
   const handleDiscover = async (query: string) => {
     setErrorBanner(null);
     const result = await discoverMissions(query);
-    setMissions(result.missions);
-    if (result.created[0]) {
-      setSelectedMissionId(result.created[0].id);
+    if (Array.isArray(result?.missions)) {
+      setMissions(result.missions);
+    }
+    const createdList = Array.isArray(result?.created) ? result.created : [];
+    if (createdList[0]) {
+      setSelectedMissionId(createdList[0].id);
       setView('pipeline');
     }
-    notify(`Discovered ${result.created.length} Collective.work opportunities.`);
+    notify(`Discovered ${createdList.length} Collective.work opportunities.`);
   };
 
   const handleImport = async (input: { url?: string; brief?: string }) => {
     setErrorBanner(null);
     const result = await importMission(input);
-    setMissions(result.missions);
-    setSelectedMissionId(result.mission.id);
-    setView('pipeline');
-    notify(`Imported "${result.mission.title}".`);
+    if (Array.isArray(result?.missions)) {
+      setMissions(result.missions);
+    }
+    if (result?.mission?.id) {
+      setSelectedMissionId(result.mission.id);
+      setView('pipeline');
+      notify(`Imported "${result.mission.title}".`);
+    }
   };
 
   const handleTailor = async (missionId: string) => {
@@ -216,7 +232,8 @@ export default function App() {
     try {
       await removeMission(missionId);
       setMissions((prev) => {
-        const remaining = prev.filter((m) => m.id !== missionId);
+        const list = Array.isArray(prev) ? prev : [];
+        const remaining = list.filter((m) => m.id !== missionId);
         if (selectedMissionId === missionId) {
           setSelectedMissionId(remaining[0]?.id ?? null);
         }
@@ -235,7 +252,8 @@ export default function App() {
     notify('Master Data Engineer profile saved.');
   };
 
-  const pendingCount = missions.filter((m) => m.status === 'awaiting_validation').length;
+  const safeMissions = Array.isArray(missions) ? missions : [];
+  const pendingCount = safeMissions.filter((m) => m.status === 'awaiting_validation').length;
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
@@ -332,7 +350,7 @@ export default function App() {
           <>
             {view === 'pipeline' && (
               <PipelineWorkspace
-                missions={missions}
+                missions={safeMissions}
                 selectedMissionId={selectedMissionId}
                 profile={profile}
                 integrations={integrations}
@@ -361,7 +379,7 @@ export default function App() {
 
             {view === 'mobile' && (
               <MobileValidationQueue
-                missions={missions}
+                missions={safeMissions}
                 focusedMissionId={selectedMissionId}
                 profile={profile}
                 integrations={integrations}
