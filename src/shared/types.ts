@@ -91,12 +91,13 @@ export interface DispatchReceipt {
   message: string;
 }
 
-export interface WhatsAppReceipt {
-  deliveryMode: 'meta_cloud_api' | 'custom_webhook' | 'preview_only';
+export interface TelegramReceipt {
+  deliveryMode: 'telegram_bot' | 'preview_only';
   sentAt: string;
   reviewUrl: string;
   formattedMessage: string;
   statusMessage: string;
+  telegramMessageId?: number;
 }
 
 export interface Mission {
@@ -113,8 +114,8 @@ export interface Mission {
   fitSummary: string;
   status: MissionStatus;
   source: 'seeded' | 'collective_search' | 'url_import';
-  whatsappSentAt: string | null;
-  lastWhatsAppReceipt: WhatsAppReceipt | null;
+  telegramSentAt: string | null;
+  lastTelegramReceipt: TelegramReceipt | null;
   vpsDispatchReceipt: DispatchReceipt | null;
   createdAt: string;
   updatedAt: string;
@@ -132,7 +133,8 @@ export interface AuditEvent {
 
 export interface IntegrationStatus {
   geminiConfigured: boolean;
-  whatsappMode: 'meta_cloud_api' | 'custom_webhook' | 'preview_only';
+  telegramMode: 'telegram_bot' | 'preview_only';
+  telegramWebhookEnabled: boolean;
   vpsWorkerConfigured: boolean;
   vpsEnvironment: 'bootstrap' | 'staging' | 'production';
   appBaseUrl: string;

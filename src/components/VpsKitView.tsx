@@ -74,12 +74,12 @@ export function VpsKitView({ integrations }: VpsKitViewProps) {
             Immediate Commercial Velocity
           </h2>
           <p className="mt-1.5 text-xs leading-relaxed text-[#475569]">
-            Grounded Collective.work search, tailored ATS PDF CV generation, diff verification, WhatsApp alerts, and mobile validation work immediately with zero server setup.
+            Grounded Collective.work search, tailored ATS PDF CV generation, diff verification, Telegram bot alerts, and mobile validation work immediately with zero server setup.
           </p>
           <div className="mt-3 text-xs text-[#64748B]">
-            WhatsApp:{' '}
+            Telegram:{' '}
             <span className="font-mono text-[#0F172A]">
-              {integrations?.whatsappMode ?? 'preview_only'}
+              {integrations?.telegramMode ?? 'preview_only'}
             </span>
           </div>
         </div>

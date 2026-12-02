@@ -82,13 +82,12 @@ networks:
 APP_URL=https://${domainPlaceholder}
 GEMINI_API_KEY=your_gemini_api_key
 
-# Meta WhatsApp Business Cloud API (or use WHATSAPP_WEBHOOK_URL instead)
-WHATSAPP_ACCESS_TOKEN=your_meta_whatsapp_token
-WHATSAPP_PHONE_NUMBER_ID=your_phone_number_id
-WHATSAPP_RECIPIENT_NUMBER=+33600000000
+# Telegram Bot API (create bot via @BotFather, get chat ID via @userinfobot)
+TELEGRAM_BOT_TOKEN=your_telegram_bot_token
+TELEGRAM_CHAT_ID=your_numeric_telegram_chat_id
 
-# Optional alternative: n8n / Make / Twilio HTTPS webhook relay
-WHATSAPP_WEBHOOK_URL=
+# Optional: Secret token for one-tap "Validate before applying" Telegram webhook callbacks
+TELEGRAM_WEBHOOK_SECRET=generate_with_openssl_rand_hex_24
 
 # Shared HMAC-SHA256 secret shared between Control Plane and Playwright Worker
 VPS_WORKER_SECRET=generate_with_openssl_rand_hex_32
@@ -278,7 +277,7 @@ Before migrating the Control Plane off AI Studio, you can keep using this hosted
     {
       path: `Caddyfile.${env}`,
       language: 'caddyfile',
-      description: 'Automatic HTTPS TLS termination for WhatsApp Cloud API callbacks and signed worker webhooks.',
+      description: 'Automatic HTTPS TLS termination for Telegram Bot webhook callbacks and signed worker webhooks.',
       content: caddyfile,
     },
     {

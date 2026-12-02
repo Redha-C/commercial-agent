@@ -22,7 +22,7 @@ import {
   importMission,
   removeMission,
   reviseMissionCv,
-  sendWhatsAppAlert,
+  sendTelegramAlert,
   skipMission,
   tailorMissionCv,
   updateProfile,
@@ -89,6 +89,21 @@ export default function App() {
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  // Keep desktop workspace synced in real time when you tap Validate or send corrections in Telegram
+  useEffect(() => {
+    if (integrations?.telegramMode !== 'telegram_bot') return;
+    const timer = window.setInterval(async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const latest = await fetchMissions();
+        setMissions(latest.missions);
+      } catch {
+        // Silent background refresh
+      }
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [integrations?.telegramMode]);
 
   const upsertMission = useCallback((updated: Mission) => {
     setMissions((prev) => {
@@ -164,19 +179,19 @@ export default function App() {
     }
   };
 
-  const handleSendWhatsApp = async (missionId: string) => {
-    setBusyAction(`whatsapp:${missionId}`);
+  const handleSendTelegram = async (missionId: string) => {
+    setBusyAction(`telegram:${missionId}`);
     setErrorBanner(null);
     try {
-      const { mission, receipt } = await sendWhatsAppAlert(missionId);
+      const { mission, receipt } = await sendTelegramAlert(missionId);
       upsertMission(mission);
       notify(
         receipt.deliveryMode === 'preview_only'
-          ? 'Prepared WhatsApp alert preview & mobile deep link.'
-          : 'WhatsApp validation alert delivered to your phone.'
+          ? 'Prepared Telegram alert preview & mobile deep link.'
+          : 'Telegram validation alert delivered to your phone.'
       );
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'WhatsApp alert failed.');
+      setErrorBanner(err instanceof Error ? err.message : 'Telegram alert failed.');
     } finally {
       setBusyAction(null);
     }
@@ -334,7 +349,7 @@ export default function App() {
                 onTailor={handleTailor}
                 onRevise={handleRevise}
                 onValidate={handleValidate}
-                onSendWhatsApp={handleSendWhatsApp}
+                onSendTelegram={handleSendTelegram}
                 onSkip={handleSkip}
                 onDelete={handleDelete}
                 onOpenMobileQueue={(id) => {
@@ -355,7 +370,7 @@ export default function App() {
                 onTailor={handleTailor}
                 onRevise={handleRevise}
                 onValidate={handleValidate}
-                onSendWhatsApp={handleSendWhatsApp}
+                onSendTelegram={handleSendTelegram}
               />
             )}
 

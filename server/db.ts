@@ -9,7 +9,7 @@ import type {
   MasterProfile,
   Mission,
   MissionStatus,
-  WhatsAppReceipt,
+  TelegramReceipt,
 } from '../src/shared/types.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -43,8 +43,8 @@ db.exec(`
     fit_summary TEXT NOT NULL,
     status TEXT NOT NULL,
     source TEXT NOT NULL,
-    whatsapp_sent_at TEXT,
-    last_whatsapp_receipt_json TEXT,
+    telegram_sent_at TEXT,
+    last_telegram_receipt_json TEXT,
     vps_dispatch_receipt_json TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -70,6 +70,52 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 `);
+
+// Safe idempotent migration if upgrading an existing local SQLite database
+const missionColumns = (
+  db.prepare('PRAGMA table_info(missions)').all() as Array<{ name: string }>
+).map((c) => c.name);
+if (!missionColumns.includes('telegram_sent_at')) {
+  db.exec('ALTER TABLE missions ADD COLUMN telegram_sent_at TEXT');
+}
+if (!missionColumns.includes('last_telegram_receipt_json')) {
+  db.exec('ALTER TABLE missions ADD COLUMN last_telegram_receipt_json TEXT');
+}
+if (missionColumns.includes('whatsapp_sent_at')) {
+  db.exec(
+    'UPDATE missions SET telegram_sent_at = COALESCE(telegram_sent_at, whatsapp_sent_at) WHERE whatsapp_sent_at IS NOT NULL'
+  );
+}
+if (missionColumns.includes('last_whatsapp_receipt_json')) {
+  const legacyRows = db
+    .prepare(
+      'SELECT id, last_whatsapp_receipt_json FROM missions WHERE last_telegram_receipt_json IS NULL AND last_whatsapp_receipt_json IS NOT NULL'
+    )
+    .all() as Array<{ id: string; last_whatsapp_receipt_json: string }>;
+  for (const r of legacyRows) {
+    try {
+      const parsed = JSON.parse(r.last_whatsapp_receipt_json) as {
+        sentAt?: string;
+        reviewUrl?: string;
+        formattedMessage?: string;
+      };
+      const migrated: TelegramReceipt = {
+        deliveryMode: 'preview_only',
+        sentAt: parsed.sentAt || new Date().toISOString(),
+        reviewUrl: parsed.reviewUrl || `/?view=mobile&mission=${r.id}`,
+        formattedMessage: parsed.formattedMessage || '',
+        statusMessage:
+          'Prepared mobile alert preview. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Secrets to push live Telegram alerts.',
+      };
+      db.prepare('UPDATE missions SET last_telegram_receipt_json = ? WHERE id = ?').run(
+        JSON.stringify(migrated),
+        r.id
+      );
+    } catch {
+      // Ignore malformed legacy payload
+    }
+  }
+}
 
 const DEFAULT_PROFILE: MasterProfile = {
   fullName: 'Alexandre Morel',
@@ -181,7 +227,7 @@ function seedIfEmpty(): void {
       INSERT INTO missions (
         id, title, company_or_partner, job_url, tjm, location, remote_policy,
         stack_json, raw_description, fit_score, fit_summary, status, source,
-        whatsapp_sent_at, last_whatsapp_receipt_json, vps_dispatch_receipt_json,
+        telegram_sent_at, last_telegram_receipt_json, vps_dispatch_receipt_json,
         created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
@@ -207,8 +253,9 @@ function seedIfEmpty(): void {
         reviewUrl: '/?view=mobile&mission=msn-collective-lakehouse',
         formattedMessage:
           'MissionDesk Alert (95% Fit)\nSenior Data Engineer — AWS Lakehouse & API Ingestion\nTJM: 650 – 700 €/j · Paris (Hybrid 2d/w)\nJob: https://www.collective.work/en/jobs\nCV v1 ready — tap to inspect CV and Validate before applying.',
-        statusMessage: 'Prepared mobile alert preview. Configure WhatsApp env vars to push live notifications.',
-      } satisfies WhatsAppReceipt),
+        statusMessage:
+          'Prepared mobile alert preview. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Secrets to push live Telegram notifications.',
+      } satisfies TelegramReceipt),
       null,
       now,
       now
@@ -463,8 +510,8 @@ interface MissionRow {
   fit_summary: string;
   status: MissionStatus;
   source: 'seeded' | 'collective_search' | 'url_import';
-  whatsapp_sent_at: string | null;
-  last_whatsapp_receipt_json: string | null;
+  telegram_sent_at: string | null;
+  last_telegram_receipt_json: string | null;
   vps_dispatch_receipt_json: string | null;
   created_at: string;
   updated_at: string;
@@ -513,8 +560,8 @@ function hydrateMission(row: MissionRow): Mission {
     fitSummary: row.fit_summary,
     status: row.status,
     source: row.source,
-    whatsappSentAt: row.whatsapp_sent_at,
-    lastWhatsAppReceipt: row.last_whatsapp_receipt_json ? JSON.parse(row.last_whatsapp_receipt_json) : null,
+    telegramSentAt: row.telegram_sent_at,
+    lastTelegramReceipt: row.last_telegram_receipt_json ? JSON.parse(row.last_telegram_receipt_json) : null,
     vpsDispatchReceipt: row.vps_dispatch_receipt_json ? JSON.parse(row.vps_dispatch_receipt_json) : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -553,7 +600,7 @@ export function createMission(input: {
     INSERT INTO missions (
       id, title, company_or_partner, job_url, tjm, location, remote_policy,
       stack_json, raw_description, fit_score, fit_summary, status, source,
-      whatsapp_sent_at, last_whatsapp_receipt_json, vps_dispatch_receipt_json,
+      telegram_sent_at, last_telegram_receipt_json, vps_dispatch_receipt_json,
       created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'discovered', ?, NULL, NULL, NULL, ?, ?)
   `).run(
@@ -641,12 +688,12 @@ export function updateMissionStatus(
   return getMissionById(missionId);
 }
 
-export function recordWhatsAppReceipt(missionId: string, receipt: WhatsAppReceipt): Mission | null {
+export function recordTelegramReceipt(missionId: string, receipt: TelegramReceipt): Mission | null {
   const now = new Date().toISOString();
   db.prepare(
-    'UPDATE missions SET whatsapp_sent_at = ?, last_whatsapp_receipt_json = ?, updated_at = ? WHERE id = ?'
+    'UPDATE missions SET telegram_sent_at = ?, last_telegram_receipt_json = ?, updated_at = ? WHERE id = ?'
   ).run(receipt.sentAt, JSON.stringify(receipt), now, missionId);
-  logAuditEvent(missionId, 'whatsapp_alert', `WhatsApp alert (${receipt.deliveryMode}): ${receipt.statusMessage}`);
+  logAuditEvent(missionId, 'telegram_alert', `Telegram alert (${receipt.deliveryMode}): ${receipt.statusMessage}`);
   return getMissionById(missionId);
 }
 

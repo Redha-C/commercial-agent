@@ -4,7 +4,7 @@ import type {
   IntegrationStatus,
   MasterProfile,
   Mission,
-  WhatsAppReceipt,
+  TelegramReceipt,
 } from '../shared/types';
 
 export function safeExternalHref(raw: string | null | undefined): string {
@@ -89,10 +89,10 @@ export async function reviseMissionCv(missionId: string, feedback: string): Prom
   });
 }
 
-export async function sendWhatsAppAlert(
+export async function sendTelegramAlert(
   missionId: string
-): Promise<{ mission: Mission; receipt: WhatsAppReceipt }> {
-  return requestJson(`/api/missions/${encodeURIComponent(missionId)}/whatsapp-alert`, {
+): Promise<{ mission: Mission; receipt: TelegramReceipt }> {
+  return requestJson(`/api/missions/${encodeURIComponent(missionId)}/telegram-alert`, {
     method: 'POST',
   });
 }

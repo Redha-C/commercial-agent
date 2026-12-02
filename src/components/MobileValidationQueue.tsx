@@ -24,7 +24,7 @@ interface MobileValidationQueueProps {
   onTailor: (missionId: string) => Promise<void>;
   onRevise: (missionId: string, feedback: string) => Promise<void>;
   onValidate: (missionId: string) => Promise<void>;
-  onSendWhatsApp: (missionId: string) => Promise<void>;
+  onSendTelegram: (missionId: string) => Promise<void>;
 }
 
 export function MobileValidationQueue({
@@ -37,7 +37,7 @@ export function MobileValidationQueue({
   onTailor,
   onRevise,
   onValidate,
-  onSendWhatsApp,
+  onSendTelegram,
 }: MobileValidationQueueProps) {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -150,22 +150,22 @@ export function MobileValidationQueue({
             })}
           </div>
 
-          {/* Mobile Deep-Link / WhatsApp Share Strip */}
+          {/* Mobile Deep-Link / Telegram Share Strip */}
           <div className="mt-4 border-t border-[#E2E8F0] pt-3">
-            <div className="text-xs font-medium text-[#0F172A]">Phone Link & WhatsApp Alert</div>
+            <div className="text-xs font-medium text-[#0F172A]">Phone Link & Telegram Bot</div>
             <div className="mt-2 flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => onSendWhatsApp(activeMission.id)}
-                disabled={isBusy('whatsapp') || !activeMission.latestRevision}
+                onClick={() => onSendTelegram(activeMission.id)}
+                disabled={isBusy('telegram') || !activeMission.latestRevision}
                 className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] disabled:opacity-50"
               >
-                {isBusy('whatsapp') ? (
+                {isBusy('telegram') ? (
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                 ) : (
-                  <Send className="h-3.5 w-3.5 text-[#15803D]" aria-hidden="true" />
+                  <Send className="h-3.5 w-3.5 text-[#0369A1]" aria-hidden="true" />
                 )}
-                Alert Phone
+                Send to Telegram
               </button>
               <button
                 type="button"

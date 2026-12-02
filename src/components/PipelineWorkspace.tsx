@@ -27,7 +27,7 @@ interface PipelineWorkspaceProps {
   onTailor: (missionId: string) => Promise<void>;
   onRevise: (missionId: string, feedback: string) => Promise<void>;
   onValidate: (missionId: string) => Promise<void>;
-  onSendWhatsApp: (missionId: string) => Promise<void>;
+  onSendTelegram: (missionId: string) => Promise<void>;
   onSkip: (missionId: string) => Promise<void>;
   onDelete: (missionId: string) => Promise<void>;
   onOpenMobileQueue: (missionId: string) => void;
@@ -56,7 +56,7 @@ export function PipelineWorkspace({
   onTailor,
   onRevise,
   onValidate,
-  onSendWhatsApp,
+  onSendTelegram,
   onSkip,
   onDelete,
   onOpenMobileQueue,
@@ -342,7 +342,7 @@ export function PipelineWorkspace({
                   </p>
                 </div>
 
-                {/* Action Bar: Tailor OR Validate Before Applying + Request Corrections + WhatsApp */}
+                {/* Action Bar: Tailor OR Validate Before Applying + Request Corrections + Telegram */}
                 <div className="mt-5 flex flex-wrap items-center gap-2.5 border-t border-[#E2E8F0] pt-4">
                   {!selectedMission.latestRevision ? (
                     <button
@@ -406,16 +406,16 @@ export function PipelineWorkspace({
 
                       <button
                         type="button"
-                        onClick={() => onSendWhatsApp(selectedMission.id)}
-                        disabled={isSelectedBusy('whatsapp')}
+                        onClick={() => onSendTelegram(selectedMission.id)}
+                        disabled={isSelectedBusy('telegram')}
                         className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-4 py-2.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC]"
                       >
-                        {isSelectedBusy('whatsapp') ? (
+                        {isSelectedBusy('telegram') ? (
                           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                         ) : (
-                          <Send className="h-4 w-4 text-[#15803D]" aria-hidden="true" />
+                          <Send className="h-4 w-4 text-[#0369A1]" aria-hidden="true" />
                         )}
-                        Send WhatsApp Alert
+                        Send Telegram Alert
                       </button>
 
                       {selectedMission.status !== 'skipped' &&
@@ -497,24 +497,24 @@ export function PipelineWorkspace({
                   </div>
                 )}
 
-                {/* WhatsApp Alert Receipt Preview */}
-                {selectedMission.lastWhatsAppReceipt && (
+                {/* Telegram Alert Receipt Preview */}
+                {selectedMission.lastTelegramReceipt && (
                   <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-[#0F172A]">
-                        WhatsApp Phone Alert ({selectedMission.lastWhatsAppReceipt.deliveryMode.replace('_', ' ')})
+                        Telegram Bot Alert ({selectedMission.lastTelegramReceipt.deliveryMode.replace('_', ' ')})
                       </span>
                       <span className="font-mono text-[#64748B]">
-                        {integrations?.whatsappMode === 'preview_only'
+                        {integrations?.telegramMode === 'preview_only'
                           ? 'Preview Mode'
-                          : 'Live Webhook Connected'}
+                          : 'Telegram Bot Connected'}
                       </span>
                     </div>
                     <p className="mt-1 text-xs text-[#475569]">
-                      {selectedMission.lastWhatsAppReceipt.statusMessage}
+                      {selectedMission.lastTelegramReceipt.statusMessage}
                     </p>
                     <pre className="mt-2.5 whitespace-pre-wrap rounded-lg border border-[#E2E8F0] bg-white p-3 font-mono text-[11px] leading-relaxed text-[#334155]">
-                      {selectedMission.lastWhatsAppReceipt.formattedMessage}
+                      {selectedMission.lastTelegramReceipt.formattedMessage}
                     </pre>
                   </div>
                 )}

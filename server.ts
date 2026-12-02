@@ -11,7 +11,7 @@ import {
   listAuditEvents,
   listMissions,
   logAuditEvent,
-  recordWhatsAppReceipt,
+  recordTelegramReceipt,
   saveMasterProfile,
   saveRevision,
   updateMissionStatus,
@@ -25,8 +25,10 @@ import {
 import {
   dispatchToVpsWorker,
   getIntegrationStatus,
-  sendWhatsAppValidationAlert,
+  sendTelegramValidationAlert,
+  verifyTelegramWebhookSecret,
 } from './server/integrations.ts';
+import { processTelegramUpdate, startTelegramBotListener } from './server/telegramBot.ts';
 import { sanitizeHttpUrl } from './server/security.ts';
 import type { MasterProfile } from './src/shared/types.ts';
 
@@ -212,8 +214,8 @@ async function startServer() {
     }
   });
 
-  // Send WhatsApp Validation Alert (or generate live mobile preview payload)
-  app.post('/api/missions/:id/whatsapp-alert', async (req, res) => {
+  // Send Telegram Validation Alert (or generate live mobile preview payload)
+  app.post('/api/missions/:id/telegram-alert', async (req, res) => {
     try {
       const mission = getMissionById(req.params.id);
       if (!mission) {
@@ -221,19 +223,45 @@ async function startServer() {
         return;
       }
       if (!mission.latestRevision) {
-        res.status(400).json({ error: 'Tailor a CV first so the phone alert includes the proposed CV.' });
+        res.status(400).json({ error: 'Tailor a CV first so the Telegram alert includes the proposed CV.' });
         return;
       }
       const protocol = req.protocol || 'http';
       const host = req.get('host') || `localhost:${PORT}`;
       const appBaseUrl = process.env.APP_URL || `${protocol}://${host}`;
-      const receipt = await sendWhatsAppValidationAlert(mission, mission.latestRevision, appBaseUrl);
-      const updated = recordWhatsAppReceipt(mission.id, receipt);
+      const profile = getMasterProfile();
+      const receipt = await sendTelegramValidationAlert(
+        mission,
+        mission.latestRevision,
+        profile,
+        appBaseUrl
+      );
+      const updated = recordTelegramReceipt(mission.id, receipt);
       res.json({ mission: updated, receipt });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'WhatsApp alert dispatch failed.';
+      const message = error instanceof Error ? error.message : 'Telegram alert dispatch failed.';
       res.status(502).json({ error: message });
     }
+  });
+
+  // Production Telegram Bot Webhook for one-tap "Validate before applying" & "Request corrections"
+  app.post('/api/telegram/webhook', async (req, res) => {
+    const secretHeader = req.header('X-Telegram-Bot-Api-Secret-Token');
+    if (!verifyTelegramWebhookSecret(secretHeader)) {
+      res.status(401).json({ error: 'Unauthorized Telegram webhook request.' });
+      return;
+    }
+
+    const protocol = req.protocol || 'http';
+    const host = req.get('host') || `localhost:${PORT}`;
+    const appBaseUrl = process.env.APP_URL || `${protocol}://${host}`;
+    const outcome = await processTelegramUpdate(req.body ?? {}, appBaseUrl);
+    if (outcome.unauthorized) {
+      res.status(403).json({ error: 'Unauthorized Telegram chat.' });
+      return;
+    }
+
+    res.json({ ok: true });
   });
 
   // Validate Before Applying -> Dispatch to VPS Worker or Bootstrap Handoff
@@ -304,6 +332,8 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`MissionDesk server listening on http://0.0.0.0:${PORT}`);
+    const baseUrl = (process.env.APP_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+    void startTelegramBotListener(baseUrl);
   });
 }
 

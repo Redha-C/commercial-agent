@@ -1,27 +1,19 @@
 import crypto from 'node:crypto';
+import { buildCvFilename, buildTailoredCvPdfDoc } from '../src/shared/cvPdf.ts';
 import type {
   CvRevision,
   DispatchReceipt,
   IntegrationStatus,
   MasterProfile,
   Mission,
-  WhatsAppReceipt,
+  TelegramReceipt,
 } from '../src/shared/types.ts';
-import { assertPublicHttpsUrl, signWorkerPayload } from './security.ts';
+import { assertPublicHttpsUrl, sanitizeHttpUrl, signWorkerPayload } from './security.ts';
 
 export function getIntegrationStatus(requestOrigin?: string): IntegrationStatus {
-  const hasMetaWhatsApp = Boolean(
-    process.env.WHATSAPP_ACCESS_TOKEN &&
-      process.env.WHATSAPP_PHONE_NUMBER_ID &&
-      process.env.WHATSAPP_RECIPIENT_NUMBER
+  const hasTelegramBot = Boolean(
+    process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID
   );
-  const hasCustomWebhook = Boolean(process.env.WHATSAPP_WEBHOOK_URL);
-
-  const whatsappMode: IntegrationStatus['whatsappMode'] = hasMetaWhatsApp
-    ? 'meta_cloud_api'
-    : hasCustomWebhook
-      ? 'custom_webhook'
-      : 'preview_only';
 
   const rawEnv = (process.env.VPS_ENVIRONMENT || 'bootstrap').toLowerCase();
   const vpsEnvironment: IntegrationStatus['vpsEnvironment'] =
@@ -29,98 +21,119 @@ export function getIntegrationStatus(requestOrigin?: string): IntegrationStatus 
 
   return {
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-    whatsappMode,
+    telegramMode: hasTelegramBot ? 'telegram_bot' : 'preview_only',
+    telegramWebhookEnabled: Boolean(hasTelegramBot && process.env.TELEGRAM_WEBHOOK_SECRET),
     vpsWorkerConfigured: Boolean(process.env.VPS_WORKER_URL),
     vpsEnvironment,
     appBaseUrl: (process.env.APP_URL || requestOrigin || 'http://localhost:3000').replace(/\/$/, ''),
   };
 }
 
-export async function sendWhatsAppValidationAlert(
+export function verifyTelegramWebhookSecret(headerToken: string | undefined): boolean {
+  const configured = process.env.TELEGRAM_WEBHOOK_SECRET;
+  if (!configured || !headerToken) return false;
+  const expectedBuf = Buffer.from(configured);
+  const actualBuf = Buffer.from(headerToken);
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+export async function sendTelegramValidationAlert(
   mission: Mission,
   revision: CvRevision,
+  profile: MasterProfile,
   appBaseUrl: string
-): Promise<WhatsAppReceipt> {
+): Promise<TelegramReceipt> {
   const sentAt = new Date().toISOString();
   const cleanBase = appBaseUrl.replace(/\/$/, '');
   const reviewUrl = `${cleanBase}/?view=mobile&mission=${encodeURIComponent(mission.id)}`;
+  const safeJobUrl = sanitizeHttpUrl(mission.jobUrl) ?? 'https://www.collective.work/en/jobs';
+
+  const topDiffs = revision.diffHighlights
+    .slice(0, 2)
+    .map((d) => `• ${d.section}: ${d.changeType}`)
+    .join('\n');
 
   const formattedMessage = [
-    `MissionDesk Validation Request (${mission.fitScore}% Fit)`,
-    `Role: ${mission.title}`,
-    `Terms: ${mission.tjm} · ${mission.location} (${mission.remotePolicy})`,
-    `Collective.work: ${mission.jobUrl}`,
-    `Proposed CV: v${revision.version} (${revision.diffHighlights.length} tailored edits)`,
-    `Review CV & tap "Validate before applying": ${reviewUrl}`,
-  ].join('\n');
+    `MissionDesk (${mission.fitScore}% Fit) — CV v${revision.version}`,
+    `${mission.title}`,
+    `${mission.tjm} · ${mission.location} (${mission.remotePolicy})`,
+    `Job link: ${safeJobUrl}`,
+    topDiffs ? `\nKey CV edits:\n${topDiffs}` : '',
+    `\nTap "Validate before applying" below to apply, or "Request corrections" to revise CV v${revision.version}.`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 1000);
 
-  const metaToken = process.env.WHATSAPP_ACCESS_TOKEN;
-  const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  const recipient = process.env.WHATSAPP_RECIPIENT_NUMBER;
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
 
-  if (metaToken && phoneNumberId && recipient) {
-    const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`;
+  if (botToken && chatId) {
+    // Build the actual proposed ATS PDF CV so it arrives directly inside Telegram
+    const pdfDoc = buildTailoredCvPdfDoc(profile, revision.tailoredCv);
+    const pdfArrayBuffer = pdfDoc.output('arraybuffer');
+    const pdfFilename = buildCvFilename(profile, mission, revision.version);
+
+    const urlRow: Array<{ text: string; url: string }> = [];
+    if (safeJobUrl.startsWith('https://')) {
+      urlRow.push({ text: 'Open Collective.work', url: safeJobUrl });
+    }
+    if (reviewUrl.startsWith('https://')) {
+      urlRow.push({ text: 'Inspect Diffs in Web App', url: reviewUrl });
+    }
+
+    const inlineKeyboard: Array<Array<{ text: string; url?: string; callback_data?: string }>> = [
+      [
+        {
+          text: 'Validate before applying',
+          callback_data: `validate:${mission.id}`,
+        },
+        {
+          text: 'Request corrections',
+          callback_data: `correct:${mission.id}`,
+        },
+      ],
+    ];
+    if (urlRow.length > 0) {
+      inlineKeyboard.push(urlRow);
+    }
+
+    const form = new FormData();
+    form.append('chat_id', chatId);
+    form.append('caption', formattedMessage);
+    form.append('reply_markup', JSON.stringify({ inline_keyboard: inlineKeyboard }));
+    form.append(
+      'document',
+      new Blob([pdfArrayBuffer], { type: 'application/pdf' }),
+      pdfFilename
+    );
+
+    const endpoint = `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendDocument`;
     const response = await fetch(endpoint, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${metaToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        to: recipient.replace(/[^\d+]/g, ''),
-        type: 'text',
-        text: {
-          preview_url: true,
-          body: formattedMessage,
-        },
-      }),
+      body: form,
     });
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Meta WhatsApp Cloud API rejected the request (${response.status}): ${errorText.slice(0, 200)}`);
-    }
-
-    return {
-      deliveryMode: 'meta_cloud_api',
-      sentAt,
-      reviewUrl,
-      formattedMessage,
-      statusMessage: 'Dispatched live alert via Meta WhatsApp Cloud API.',
+    const data = (await response.json().catch(() => ({}))) as {
+      ok?: boolean;
+      description?: string;
+      result?: { message_id?: number };
     };
-  }
 
-  const webhookUrl = process.env.WHATSAPP_WEBHOOK_URL;
-  if (webhookUrl) {
-    const safeDestination = await assertPublicHttpsUrl(webhookUrl);
-    const response = await fetch(safeDestination.toString(), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        event: 'mission.validation_requested',
-        missionId: mission.id,
-        title: mission.title,
-        jobUrl: mission.jobUrl,
-        tjm: mission.tjm,
-        fitScore: mission.fitScore,
-        cvVersion: revision.version,
-        reviewUrl,
-        message: formattedMessage,
-        sentAt,
-      }),
-    });
-
-    if (!response.ok) {
-      throw new Error(`WhatsApp webhook relay responded with status ${response.status}.`);
+    if (!response.ok || !data.ok) {
+      throw new Error(
+        `Telegram Bot API rejected the document (${response.status}): ${data.description || 'Unknown error'}`
+      );
     }
 
     return {
-      deliveryMode: 'custom_webhook',
+      deliveryMode: 'telegram_bot',
       sentAt,
       reviewUrl,
       formattedMessage,
-      statusMessage: 'Delivered validation alert to configured WhatsApp HTTPS webhook.',
+      telegramMessageId: data.result?.message_id,
+      statusMessage: `Delivered ${pdfFilename} to Telegram with "Validate before applying" and "Request corrections" buttons.`,
     };
   }
 
@@ -130,8 +143,50 @@ export async function sendWhatsAppValidationAlert(
     reviewUrl,
     formattedMessage,
     statusMessage:
-      'Generated mobile approval link & WhatsApp payload preview. Set WHATSAPP_ACCESS_TOKEN or WHATSAPP_WEBHOOK_URL in Secrets to deliver live phone messages.',
+      'Generated mobile approval link & Telegram message preview. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Secrets to send live Telegram messages.',
   };
+}
+
+export async function sendTelegramTextMessage(
+  chatId: string | number,
+  text: string
+): Promise<void> {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!botToken) return;
+
+  await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: chatId,
+      text: text.slice(0, 4000),
+      disable_web_page_preview: true,
+    }),
+  });
+}
+
+export async function answerTelegramCallback(
+  callbackQueryId: string,
+  text: string,
+  chatId?: string | number,
+  followUpMessage?: string
+): Promise<void> {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!botToken) return;
+
+  await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/answerCallbackQuery`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      callback_query_id: callbackQueryId,
+      text: text.slice(0, 190),
+      show_alert: false,
+    }),
+  });
+
+  if (chatId && followUpMessage) {
+    await sendTelegramTextMessage(chatId, followUpMessage);
+  }
 }
 
 export async function dispatchToVpsWorker(
