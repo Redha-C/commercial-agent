@@ -5,6 +5,7 @@ import {
   FileEdit,
   Link2,
   Loader2,
+  RefreshCw,
   Search,
   Send,
   Smartphone,
@@ -417,6 +418,22 @@ export function PipelineWorkspace({
                         )}
                         Send Telegram Alert
                       </button>
+
+                      {selectedMission.status !== 'applied' && (
+                        <button
+                          type="button"
+                          onClick={() => onTailor(selectedMission.id)}
+                          disabled={isSelectedBusy('tailor')}
+                          className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-xs font-medium text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A] disabled:opacity-60"
+                        >
+                          {isSelectedBusy('tailor') ? (
+                            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          Re-tailor CV
+                        </button>
+                      )}
 
                       {selectedMission.status !== 'skipped' &&
                         selectedMission.status !== 'applied' && (

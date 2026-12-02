@@ -3,31 +3,44 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   AlertCircle,
   Briefcase,
   CheckCircle2,
+  Loader2,
+  Lock,
   Server,
   Smartphone,
   UserRound,
   X,
 } from 'lucide-react';
+import { auth, googleProvider } from './firebase';
 import type { IntegrationStatus, MasterProfile, Mission } from './shared/types';
 import {
+  ackPendingTelegramUpdates,
   discoverMissions,
-  fetchMissions,
-  fetchProfile,
+  fetchPendingTelegramUpdates,
   fetchStatus,
   importMission,
-  removeMission,
   reviseMissionCv,
   sendTelegramAlert,
-  skipMission,
   tailorMissionCv,
-  updateProfile,
   validateAndApplyMission,
 } from './utils/api';
+import {
+  applyTelegramSyncPatch,
+  createUserMission,
+  deleteUserMission,
+  ensureUserWorkspace,
+  saveUserProfile,
+  subscribeUserMissions,
+  subscribeUserProfile,
+  updateUserMissionRevision,
+  updateUserMissionTelegramReceipt,
+  updateUserMissionValidation,
+} from './utils/firestoreStore';
 import { MasterProfileView } from './components/MasterProfileView';
 import { MobileValidationQueue } from './components/MobileValidationQueue';
 import { PipelineWorkspace } from './components/PipelineWorkspace';
@@ -47,115 +60,231 @@ function readInitialRoute(): { view: AppView; missionId: string | null } {
 
 export default function App() {
   const initialRoute = readInitialRoute();
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+
   const [view, setView] = useState<AppView>(initialRoute.view);
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(initialRoute.missionId);
   const [profile, setProfile] = useState<MasterProfile | null>(null);
   const [missions, setMissions] = useState<Mission[]>([]);
   const [integrations, setIntegrations] = useState<IntegrationStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [scanModalMode, setScanModalMode] = useState<'discover' | 'import'>('discover');
 
+  const missionsRef = useRef<Mission[]>([]);
+  missionsRef.current = missions;
+
   const notify = useCallback((message: string) => {
     setToast(message);
     window.setTimeout(() => {
       setToast((current) => (current === message ? null : current));
-    }, 3600);
+    }, 3800);
   }, []);
 
-  const loadWorkspace = useCallback(async () => {
-    setLoading(true);
+  // 1. Observe Firebase Authentication state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setProfile(null);
+        setMissions([]);
+        setLoadingWorkspace(false);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // 2. Fetch server integration flags (Telegram / Gemini / VPS)
+  useEffect(() => {
+    void fetchStatus()
+      .then((res) => {
+        if (res?.integrations) setIntegrations(res.integrations);
+      })
+      .catch(() => {
+        // Non-blocking status check
+      });
+  }, []);
+
+  // 3. Bootstrap & subscribe to authenticated user's permanent Firestore workspace
+  useEffect(() => {
+    if (!authReady || !user) return;
+    let active = true;
+    let unsubProfile: (() => void) | null = null;
+    let unsubMissions: (() => void) | null = null;
+
+    setLoadingWorkspace(true);
     setErrorBanner(null);
-    try {
-      const [statusRes, profileRes, missionsRes] = await Promise.all([
-        fetchStatus(),
-        fetchProfile(),
-        fetchMissions(),
-      ]);
-      if (statusRes?.integrations) {
-        setIntegrations(statusRes.integrations);
-      }
-      if (profileRes && typeof profileRes.fullName === 'string') {
-        setProfile(profileRes);
-      }
-      const nextMissions = Array.isArray(missionsRes?.missions) ? missionsRes.missions : [];
-      setMissions(nextMissions);
-      setSelectedMissionId((prev) => prev ?? nextMissions[0]?.id ?? null);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to load workspace data.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
 
-  useEffect(() => {
-    void loadWorkspace();
-  }, [loadWorkspace]);
+    void ensureUserWorkspace(user)
+      .then(() => {
+        if (!active) return;
+        unsubProfile = subscribeUserProfile(
+          user.uid,
+          (nextProfile) => {
+            if (!active) return;
+            setProfile(nextProfile);
+            setLoadingWorkspace(false);
+          },
+          (err) => {
+            if (!active) return;
+            setErrorBanner(err.message);
+            setLoadingWorkspace(false);
+          }
+        );
 
-  // Keep desktop workspace synced in real time when you tap Validate or send corrections in Telegram
+        unsubMissions = subscribeUserMissions(
+          user.uid,
+          (nextMissions) => {
+            if (!active) return;
+            setMissions(nextMissions);
+            setSelectedMissionId((prev) => {
+              if (prev && nextMissions.some((m) => m.id === prev)) return prev;
+              return nextMissions[0]?.id ?? null;
+            });
+          },
+          (err) => {
+            if (!active) return;
+            setErrorBanner(err.message);
+          }
+        );
+      })
+      .catch((err) => {
+        if (!active) return;
+        setErrorBanner(err instanceof Error ? err.message : 'Unable to initialize your workspace.');
+        setLoadingWorkspace(false);
+      });
+
+    return () => {
+      active = false;
+      unsubProfile?.();
+      unsubMissions?.();
+    };
+  }, [authReady, user]);
+
+  // 4. Sync Telegram inline button actions ("Validate" / "Request corrections") back into Firestore
   useEffect(() => {
-    if (integrations?.telegramMode !== 'telegram_bot') return;
+    if (!user || integrations?.telegramMode !== 'telegram_bot') return;
+
     const timer = window.setInterval(async () => {
       if (document.visibilityState !== 'visible') return;
       try {
-        const latest = await fetchMissions();
-        if (Array.isArray(latest?.missions)) {
-          setMissions(latest.missions);
+        const { updates } = await fetchPendingTelegramUpdates();
+        if (!Array.isArray(updates) || updates.length === 0) return;
+
+        const ackIds: string[] = [];
+        for (const upd of updates) {
+          const localMission = missionsRef.current.find((m) => m.id === upd.missionId);
+          if (!localMission) {
+            ackIds.push(upd.missionId);
+            continue;
+          }
+          if (localMission.status === 'applied') {
+            ackIds.push(upd.missionId);
+            continue;
+          }
+          await applyTelegramSyncPatch(user.uid, upd.missionId, {
+            status: upd.status,
+            latestRevision: upd.latestRevision,
+            revisions: upd.revisions,
+            telegramSentAt: upd.telegramSentAt,
+            lastTelegramReceipt: upd.lastTelegramReceipt,
+            vpsDispatchReceipt: upd.vpsDispatchReceipt,
+          });
+          ackIds.push(upd.missionId);
+        }
+
+        if (ackIds.length > 0) {
+          await ackPendingTelegramUpdates(ackIds);
         }
       } catch {
-        // Silent background refresh
+        // Silent background sync
       }
     }, 6000);
-    return () => window.clearInterval(timer);
-  }, [integrations?.telegramMode]);
 
-  const upsertMission = useCallback((updated: Mission) => {
-    if (!updated || !updated.id) return;
-    setMissions((prev) => {
-      const list = Array.isArray(prev) ? prev : [];
-      const exists = list.some((m) => m.id === updated.id);
-      if (!exists) return [updated, ...list];
-      return list.map((m) => (m.id === updated.id ? updated : m));
-    });
-  }, []);
+    return () => window.clearInterval(timer);
+  }, [user, integrations?.telegramMode]);
+
+  const handleGoogleSignIn = async () => {
+    setSigningIn(true);
+    setErrorBanner(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
+      setErrorBanner(message);
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setErrorBanner(null);
+    try {
+      await signOut(auth);
+      notify('Signed out.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to sign out.');
+    }
+  };
 
   const handleDiscover = async (query: string) => {
+    if (!user || !profile) return;
     setErrorBanner(null);
-    const result = await discoverMissions(query);
-    if (Array.isArray(result?.missions)) {
-      setMissions(result.missions);
+    const result = await discoverMissions(query, profile);
+    const drafts = Array.isArray(result?.drafts) ? result.drafts : [];
+    const created: Mission[] = [];
+    for (const draft of drafts) {
+      const m = await createUserMission(user.uid, {
+        ...draft,
+        source: 'collective_search',
+      });
+      created.push(m);
     }
-    const createdList = Array.isArray(result?.created) ? result.created : [];
-    if (createdList[0]) {
-      setSelectedMissionId(createdList[0].id);
+    if (created[0]) {
+      setSelectedMissionId(created[0].id);
       setView('pipeline');
     }
-    notify(`Discovered ${createdList.length} Collective.work opportunities.`);
+    notify(`Discovered and saved ${created.length} Collective.work opportunities.`);
   };
 
   const handleImport = async (input: { url?: string; brief?: string }) => {
+    if (!user || !profile) return;
     setErrorBanner(null);
-    const result = await importMission(input);
-    if (Array.isArray(result?.missions)) {
-      setMissions(result.missions);
-    }
-    if (result?.mission?.id) {
-      setSelectedMissionId(result.mission.id);
+    const result = await importMission(input, profile);
+    if (result?.draft) {
+      const created = await createUserMission(user.uid, {
+        ...result.draft,
+        source: 'url_import',
+      });
+      setSelectedMissionId(created.id);
       setView('pipeline');
-      notify(`Imported "${result.mission.title}".`);
+      notify(`Imported "${created.title}".`);
     }
   };
 
   const handleTailor = async (missionId: string) => {
+    if (!user || !profile) return;
+    const target = missions.find((m) => m.id === missionId);
+    if (!target) return;
+
     setBusyAction(`tailor:${missionId}`);
     setErrorBanner(null);
     try {
-      const updated = await tailorMissionCv(missionId);
-      upsertMission(updated);
-      notify(`Prepared tailored CV v${updated.latestRevision?.version ?? 1} with diff highlights.`);
+      const { mission: updated, revision } = await tailorMissionCv(target, profile);
+      await updateUserMissionRevision(
+        user.uid,
+        missionId,
+        'awaiting_validation',
+        revision,
+        updated.revisions
+      );
+      notify(`Prepared tailored CV v${revision.version} for ${profile.fullName}.`);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to tailor CV.');
     } finally {
@@ -164,12 +293,22 @@ export default function App() {
   };
 
   const handleRevise = async (missionId: string, feedback: string) => {
+    if (!user || !profile) return;
+    const target = missions.find((m) => m.id === missionId);
+    if (!target) return;
+
     setBusyAction(`revise:${missionId}`);
     setErrorBanner(null);
     try {
-      const updated = await reviseMissionCv(missionId, feedback);
-      upsertMission(updated);
-      notify(`Updated CV to v${updated.latestRevision?.version ?? 2} with your corrections.`);
+      const { mission: updated, revision } = await reviseMissionCv(target, profile, feedback);
+      await updateUserMissionRevision(
+        user.uid,
+        missionId,
+        'awaiting_validation',
+        revision,
+        updated.revisions
+      );
+      notify(`Updated CV to v${revision.version} with your corrections.`);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to revise CV.');
     } finally {
@@ -178,11 +317,15 @@ export default function App() {
   };
 
   const handleValidate = async (missionId: string) => {
+    if (!user || !profile) return;
+    const target = missions.find((m) => m.id === missionId);
+    if (!target) return;
+
     setBusyAction(`validate:${missionId}`);
     setErrorBanner(null);
     try {
-      const { mission, receipt } = await validateAndApplyMission(missionId);
-      upsertMission(mission);
+      const { receipt, nextStatus } = await validateAndApplyMission(target, profile);
+      await updateUserMissionValidation(user.uid, missionId, nextStatus, receipt);
       notify(
         receipt.mode === 'vps_worker'
           ? `Dispatched to VPS worker (${receipt.referenceId}).`
@@ -196,15 +339,19 @@ export default function App() {
   };
 
   const handleSendTelegram = async (missionId: string) => {
+    if (!user || !profile) return;
+    const target = missions.find((m) => m.id === missionId);
+    if (!target) return;
+
     setBusyAction(`telegram:${missionId}`);
     setErrorBanner(null);
     try {
-      const { mission, receipt } = await sendTelegramAlert(missionId);
-      upsertMission(mission);
+      const { receipt } = await sendTelegramAlert(target, profile);
+      await updateUserMissionTelegramReceipt(user.uid, missionId, receipt);
       notify(
         receipt.deliveryMode === 'preview_only'
           ? 'Prepared Telegram alert preview & mobile deep link.'
-          : 'Telegram validation alert delivered to your phone.'
+          : `Telegram alert sent for ${profile.fullName}.`
       );
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Telegram alert failed.');
@@ -214,11 +361,11 @@ export default function App() {
   };
 
   const handleSkip = async (missionId: string) => {
+    if (!user) return;
     setBusyAction(`skip:${missionId}`);
     setErrorBanner(null);
     try {
-      const updated = await skipMission(missionId);
-      upsertMission(updated);
+      await updateUserMissionValidation(user.uid, missionId, 'skipped');
       notify('Mission marked as skipped.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to skip mission.');
@@ -228,17 +375,10 @@ export default function App() {
   };
 
   const handleDelete = async (missionId: string) => {
+    if (!user) return;
     setErrorBanner(null);
     try {
-      await removeMission(missionId);
-      setMissions((prev) => {
-        const list = Array.isArray(prev) ? prev : [];
-        const remaining = list.filter((m) => m.id !== missionId);
-        if (selectedMissionId === missionId) {
-          setSelectedMissionId(remaining[0]?.id ?? null);
-        }
-        return remaining;
-      });
+      await deleteUserMission(user.uid, missionId);
       notify('Removed mission from pipeline.');
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to delete mission.');
@@ -246,11 +386,93 @@ export default function App() {
   };
 
   const handleSaveProfile = async (updated: MasterProfile) => {
+    if (!user) return;
     setErrorBanner(null);
-    const saved = await updateProfile(updated);
-    setProfile(saved);
-    notify('Master Data Engineer profile saved.');
+    await saveUserProfile(user.uid, updated);
+    notify('Master Profile saved permanently to your cloud workspace.');
   };
+
+  const handleProfileImported = async (imported: MasterProfile) => {
+    if (!user) return;
+    setErrorBanner(null);
+    await saveUserProfile(user.uid, imported);
+    notify(`Imported and saved ${imported.fullName}'s Master Profile permanently.`);
+  };
+
+  // Auth boot loading state
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] px-4 text-[#0F172A]">
+        <div className="flex items-center gap-2.5 text-sm font-medium text-[#475569]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#1D4ED8]" aria-hidden="true" />
+          <span>Connecting to MissionDesk…</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Signed-out editorial sign-in gate
+  if (!user) {
+    return (
+      <div className="flex min-h-screen flex-col bg-[#F8FAFC] text-[#0F172A]">
+        <header className="border-b border-[#E2E8F0] bg-white">
+          <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+            <span className="font-display text-lg font-bold tracking-tight text-[#0F172A]">
+              MissionDesk
+            </span>
+            <span className="font-mono text-xs text-[#64748B]">Private Freelance Workspace</span>
+          </div>
+        </header>
+
+        <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 py-12">
+          <div className="rounded-xl border border-[#E2E8F0] bg-white p-7 sm:p-8">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] text-[#1D4ED8]">
+              <Lock className="h-5 w-5" aria-hidden="true" />
+            </div>
+
+            <h1 className="mt-5 font-display text-2xl font-bold tracking-tight text-[#0F172A]">
+              Sign in to MissionDesk
+            </h1>
+            <p className="mt-2 text-sm leading-relaxed text-[#475569]">
+              Your Master Data Engineer profile, Collective.work pipeline, and tailored PDF CVs are
+              stored permanently in your private cloud database and synced with your Telegram alerts.
+            </p>
+
+            {errorBanner && (
+              <div
+                role="alert"
+                className="mt-4 flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#B91C1C]"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{errorBanner}</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={signingIn}
+              className="mt-6 inline-flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-lg bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-60"
+            >
+              {signingIn ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  Signing in…
+                </>
+              ) : (
+                'Sign in with Google'
+              )}
+            </button>
+
+            <p className="mt-4 text-xs leading-relaxed text-[#64748B]">
+              Single-owner access: only your verified Google account can read or update your profile
+              and missions.
+            </p>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   const safeMissions = Array.isArray(missions) ? missions : [];
   const pendingCount = safeMissions.filter((m) => m.status === 'awaiting_validation').length;
@@ -338,7 +560,7 @@ export default function App() {
           </div>
         )}
 
-        {loading || !profile ? (
+        {loadingWorkspace || !profile ? (
           <div className="space-y-4">
             <div className="h-24 animate-pulse rounded-xl border border-[#E2E8F0] bg-white" />
             <div className="grid gap-6 lg:grid-cols-12">
@@ -393,7 +615,13 @@ export default function App() {
             )}
 
             {view === 'profile' && (
-              <MasterProfileView profile={profile} onSave={handleSaveProfile} />
+              <MasterProfileView
+                profile={profile}
+                userEmail={user.email ?? ''}
+                onSave={handleSaveProfile}
+                onImported={handleProfileImported}
+                onSignOut={handleSignOut}
+              />
             )}
 
             {view === 'vps' && <VpsKitView integrations={integrations} />}

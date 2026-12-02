@@ -29,12 +29,72 @@ import {
   sendTelegramValidationAlert,
   verifyTelegramWebhookSecret,
 } from './server/integrations.ts';
-import { processTelegramUpdate, startTelegramBotListener } from './server/telegramBot.ts';
+import {
+  acknowledgePendingTelegramUpdates,
+  listPendingTelegramUpdates,
+  processTelegramUpdate,
+  registerLiveMissionContext,
+  startTelegramBotListener,
+} from './server/telegramBot.ts';
 import { sanitizeHttpUrl } from './server/security.ts';
-import type { MasterProfile } from './src/shared/types.ts';
+import type { CvRevision, MasterProfile, Mission, MissionStatus } from './src/shared/types.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
+
+function extractProfileFromBody(raw: unknown): MasterProfile | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<MasterProfile>;
+  if (typeof candidate.fullName !== 'string' || !candidate.fullName.trim()) return null;
+  return {
+    fullName: candidate.fullName.trim(),
+    title: typeof candidate.title === 'string' ? candidate.title : '',
+    email: typeof candidate.email === 'string' ? candidate.email : '',
+    phone: typeof candidate.phone === 'string' ? candidate.phone : '',
+    location: typeof candidate.location === 'string' ? candidate.location : '',
+    remotePreference: typeof candidate.remotePreference === 'string' ? candidate.remotePreference : '',
+    targetTjm: Number(candidate.targetTjm) || 680,
+    minTjm: Number(candidate.minTjm) || 620,
+    availability: typeof candidate.availability === 'string' ? candidate.availability : '',
+    languages: typeof candidate.languages === 'string' ? candidate.languages : '',
+    linkedinUrl: candidate.linkedinUrl ? sanitizeHttpUrl(candidate.linkedinUrl) ?? '' : '',
+    summary: typeof candidate.summary === 'string' ? candidate.summary : '',
+    preferredRoles: Array.isArray(candidate.preferredRoles) ? candidate.preferredRoles : [],
+    skillGroups: Array.isArray(candidate.skillGroups) ? candidate.skillGroups : [],
+    experiences: Array.isArray(candidate.experiences) ? candidate.experiences : [],
+    certifications: Array.isArray(candidate.certifications) ? candidate.certifications : [],
+    education: typeof candidate.education === 'string' ? candidate.education : '',
+  };
+}
+
+function extractMissionFromBody(raw: unknown, fallbackId: string): Mission | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<Mission>;
+  if (typeof candidate.title !== 'string' || !candidate.title.trim()) return null;
+  const revisions = Array.isArray(candidate.revisions) ? candidate.revisions : [];
+  return {
+    id: typeof candidate.id === 'string' && candidate.id ? candidate.id : fallbackId,
+    title: candidate.title,
+    companyOrPartner: typeof candidate.companyOrPartner === 'string' ? candidate.companyOrPartner : 'Collective.work',
+    jobUrl: typeof candidate.jobUrl === 'string' ? candidate.jobUrl : 'https://www.collective.work/en/jobs',
+    tjm: typeof candidate.tjm === 'string' ? candidate.tjm : 'TJM to confirm',
+    location: typeof candidate.location === 'string' ? candidate.location : 'France / Remote',
+    remotePolicy: typeof candidate.remotePolicy === 'string' ? candidate.remotePolicy : 'Remote / Hybrid',
+    stack: Array.isArray(candidate.stack) ? candidate.stack : [],
+    rawDescription: typeof candidate.rawDescription === 'string' ? candidate.rawDescription : '',
+    fitScore: typeof candidate.fitScore === 'number' ? candidate.fitScore : 80,
+    fitSummary: typeof candidate.fitSummary === 'string' ? candidate.fitSummary : '',
+    status: (candidate.status as MissionStatus) || 'discovered',
+    source: (candidate.source as Mission['source']) || 'seeded',
+    telegramSentAt: typeof candidate.telegramSentAt === 'string' ? candidate.telegramSentAt : null,
+    lastTelegramReceipt: candidate.lastTelegramReceipt ?? null,
+    vpsDispatchReceipt: candidate.vpsDispatchReceipt ?? null,
+    createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : new Date().toISOString(),
+    updatedAt: typeof candidate.updatedAt === 'string' ? candidate.updatedAt : new Date().toISOString(),
+    latestRevision: candidate.latestRevision ?? revisions[revisions.length - 1] ?? null,
+    revisions,
+  };
+}
 
 async function startServer() {
   const app = express();
@@ -52,32 +112,18 @@ async function startServer() {
     });
   });
 
-  // Master profile CRUD
+  // Master profile CRUD (fallback for non-Firestore consumers; Firestore is primary source of truth)
   app.get('/api/profile', (_req, res) => {
     res.json(getMasterProfile());
   });
 
   app.put('/api/profile', (req, res) => {
-    const body = req.body as Partial<MasterProfile>;
-    if (!body || typeof body.fullName !== 'string' || !body.fullName.trim()) {
+    const parsed = extractProfileFromBody(req.body);
+    if (!parsed) {
       res.status(400).json({ error: 'Full name is required.' });
       return;
     }
-    const existing = getMasterProfile();
-    const linkedinSafe = body.linkedinUrl ? sanitizeHttpUrl(body.linkedinUrl) ?? '' : existing.linkedinUrl;
-    const merged: MasterProfile = {
-      ...existing,
-      ...body,
-      fullName: body.fullName.trim(),
-      targetTjm: Number(body.targetTjm) || existing.targetTjm,
-      minTjm: Number(body.minTjm) || existing.minTjm,
-      linkedinUrl: linkedinSafe,
-      preferredRoles: Array.isArray(body.preferredRoles) ? body.preferredRoles : existing.preferredRoles,
-      skillGroups: Array.isArray(body.skillGroups) ? body.skillGroups : existing.skillGroups,
-      experiences: Array.isArray(body.experiences) ? body.experiences : existing.experiences,
-      certifications: Array.isArray(body.certifications) ? body.certifications : existing.certifications,
-    };
-    const saved = saveMasterProfile(merged);
+    const saved = saveMasterProfile(parsed);
     res.json(saved);
   });
 
@@ -109,7 +155,7 @@ async function startServer() {
         return;
       }
 
-      const existing = getMasterProfile();
+      const existing = extractProfileFromBody(req.body?.profile) ?? getMasterProfile();
       const extracted = await extractMasterProfileFromCv(
         {
           fileBase64: fileBase64 || undefined,
@@ -126,7 +172,20 @@ async function startServer() {
     }
   });
 
-  // Mission list & detail
+  // Pending Telegram bot updates queue so Firestore stays synced with Telegram phone taps
+  app.get('/api/telegram/pending-updates', (_req, res) => {
+    res.json({ updates: listPendingTelegramUpdates() });
+  });
+
+  app.post('/api/telegram/pending-updates/ack', (req, res) => {
+    const ids = Array.isArray(req.body?.missionIds)
+      ? req.body.missionIds.filter((id: unknown): id is string => typeof id === 'string')
+      : [];
+    acknowledgePendingTelegramUpdates(ids);
+    res.json({ ok: true });
+  });
+
+  // Mission list & detail (legacy fallback)
   app.get('/api/missions', (_req, res) => {
     res.json({
       missions: listMissions(),
@@ -152,12 +211,19 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Live Collective.work grounded discovery
+  // Live Collective.work grounded discovery (stateless when profile is provided)
   app.post('/api/missions/discover', async (req, res) => {
     try {
       const query = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
-      const profile = getMasterProfile();
+      const clientProfile = extractProfileFromBody(req.body?.profile);
+      const profile = clientProfile ?? getMasterProfile();
       const { missions: drafts, sources } = await discoverCollectiveMissions(query, profile);
+
+      if (clientProfile) {
+        res.json({ drafts, sources });
+        return;
+      }
+
       const created = drafts.map((draft) =>
         createMission({
           ...draft,
@@ -166,6 +232,7 @@ async function startServer() {
       );
       res.json({
         created,
+        drafts,
         sources,
         missions: listMissions(),
       });
@@ -190,14 +257,25 @@ async function startServer() {
         return;
       }
 
-      const profile = getMasterProfile();
-      const draft = await importMissionFromUrlOrBrief({ url: rawUrl || undefined, brief: brief || undefined }, profile);
+      const clientProfile = extractProfileFromBody(req.body?.profile);
+      const profile = clientProfile ?? getMasterProfile();
+      const draft = await importMissionFromUrlOrBrief(
+        { url: rawUrl || undefined, brief: brief || undefined },
+        profile
+      );
+
+      if (clientProfile) {
+        res.json({ draft });
+        return;
+      }
+
       const mission = createMission({
         ...draft,
         source: 'url_import',
       });
 
       res.json({
+        draft,
         mission,
         missions: listMissions(),
       });
@@ -207,21 +285,50 @@ async function startServer() {
     }
   });
 
-  // Tailor CV + Diff Highlights + Intro Pitch
+  // Tailor CV + Diff Highlights + Intro Pitch using the live Firestore profile & mission
   app.post('/api/missions/:id/tailor', async (req, res) => {
     try {
-      const mission = getMissionById(req.params.id);
+      const clientMission = extractMissionFromBody(req.body?.mission, req.params.id);
+      const clientProfile = extractProfileFromBody(req.body?.profile);
+      const mission = clientMission ?? getMissionById(req.params.id);
       if (!mission) {
         res.status(404).json({ error: 'Mission not found.' });
         return;
       }
-      const profile = getMasterProfile();
+      const profile = clientProfile ?? getMasterProfile();
       const tailored = await tailorCvForMission(mission, profile);
+
+      if (clientMission && clientProfile) {
+        const nextVersion = (mission.latestRevision?.version ?? 0) + 1;
+        const nowIso = new Date().toISOString();
+        const revision: CvRevision = {
+          id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          missionId: mission.id,
+          version: nextVersion,
+          userFeedback: null,
+          tailoredCv: tailored.tailoredCv,
+          diffHighlights: tailored.diffHighlights,
+          introPitch: tailored.introPitch,
+          createdAt: nowIso,
+        };
+        const updatedMission: Mission = {
+          ...mission,
+          status: 'awaiting_validation',
+          latestRevision: revision,
+          revisions: [...mission.revisions, revision].slice(-20),
+          updatedAt: nowIso,
+        };
+        registerLiveMissionContext(updatedMission, profile);
+        res.json({ mission: updatedMission, revision });
+        return;
+      }
+
       const updated = saveRevision(mission.id, {
         userFeedback: null,
         ...tailored,
       });
-      res.json(updated);
+      registerLiveMissionContext(updated, profile);
+      res.json({ mission: updated, revision: updated.latestRevision });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'CV tailoring failed.';
       res.status(502).json({ error: message });
@@ -231,7 +338,9 @@ async function startServer() {
   // Request Corrections Loop (AI revises CV + Diff + Pitch)
   app.post('/api/missions/:id/revise', async (req, res) => {
     try {
-      const mission = getMissionById(req.params.id);
+      const clientMission = extractMissionFromBody(req.body?.mission, req.params.id);
+      const clientProfile = extractProfileFromBody(req.body?.profile);
+      const mission = clientMission ?? getMissionById(req.params.id);
       if (!mission) {
         res.status(404).json({ error: 'Mission not found.' });
         return;
@@ -246,24 +355,53 @@ async function startServer() {
         return;
       }
 
-      updateMissionStatus(mission.id, 'revision_requested');
-      const profile = getMasterProfile();
+      const profile = clientProfile ?? getMasterProfile();
       const revised = await reviseCvForMission(mission, profile, mission.latestRevision, feedback);
+
+      if (clientMission && clientProfile) {
+        const nextVersion = mission.latestRevision.version + 1;
+        const nowIso = new Date().toISOString();
+        const revision: CvRevision = {
+          id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          missionId: mission.id,
+          version: nextVersion,
+          userFeedback: feedback,
+          tailoredCv: revised.tailoredCv,
+          diffHighlights: revised.diffHighlights,
+          introPitch: revised.introPitch,
+          createdAt: nowIso,
+        };
+        const updatedMission: Mission = {
+          ...mission,
+          status: 'awaiting_validation',
+          latestRevision: revision,
+          revisions: [...mission.revisions, revision].slice(-20),
+          updatedAt: nowIso,
+        };
+        registerLiveMissionContext(updatedMission, profile);
+        res.json({ mission: updatedMission, revision });
+        return;
+      }
+
+      updateMissionStatus(mission.id, 'revision_requested');
       const updated = saveRevision(mission.id, {
         userFeedback: feedback,
         ...revised,
       });
-      res.json(updated);
+      registerLiveMissionContext(updated, profile);
+      res.json({ mission: updated, revision: updated.latestRevision });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'CV revision failed.';
       res.status(502).json({ error: message });
     }
   });
 
-  // Send Telegram Validation Alert (or generate live mobile preview payload)
+  // Send Telegram Validation Alert with the user's live Firestore profile & tailored PDF CV
   app.post('/api/missions/:id/telegram-alert', async (req, res) => {
     try {
-      const mission = getMissionById(req.params.id);
+      const clientMission = extractMissionFromBody(req.body?.mission, req.params.id);
+      const clientProfile = extractProfileFromBody(req.body?.profile);
+      const mission = clientMission ?? getMissionById(req.params.id);
       if (!mission) {
         res.status(404).json({ error: 'Mission not found.' });
         return;
@@ -275,13 +413,30 @@ async function startServer() {
       const protocol = req.protocol || 'http';
       const host = req.get('host') || `localhost:${PORT}`;
       const appBaseUrl = process.env.APP_URL || `${protocol}://${host}`;
-      const profile = getMasterProfile();
+      const profile = clientProfile ?? getMasterProfile();
+
+      // Cache authoritative live profile + mission so Telegram inline buttons use the exact same user profile
+      registerLiveMissionContext(mission, profile);
+
       const receipt = await sendTelegramValidationAlert(
         mission,
         mission.latestRevision,
         profile,
         appBaseUrl
       );
+
+      if (clientMission && clientProfile) {
+        const updatedMission: Mission = {
+          ...mission,
+          telegramSentAt: receipt.sentAt,
+          lastTelegramReceipt: receipt,
+          updatedAt: new Date().toISOString(),
+        };
+        registerLiveMissionContext(updatedMission, profile);
+        res.json({ mission: updatedMission, receipt });
+        return;
+      }
+
       const updated = recordTelegramReceipt(mission.id, receipt);
       res.json({ mission: updated, receipt });
     } catch (error) {
@@ -313,7 +468,9 @@ async function startServer() {
   // Validate Before Applying -> Dispatch to VPS Worker or Bootstrap Handoff
   app.post('/api/missions/:id/validate', async (req, res) => {
     try {
-      const mission = getMissionById(req.params.id);
+      const clientMission = extractMissionFromBody(req.body?.mission, req.params.id);
+      const clientProfile = extractProfileFromBody(req.body?.profile);
+      const mission = clientMission ?? getMissionById(req.params.id);
       if (!mission) {
         res.status(404).json({ error: 'Mission not found.' });
         return;
@@ -322,25 +479,39 @@ async function startServer() {
         res.status(400).json({ error: 'Cannot validate before a tailored CV has been prepared.' });
         return;
       }
-      const profile = getMasterProfile();
+      const profile = clientProfile ?? getMasterProfile();
       const receipt = await dispatchToVpsWorker(mission, mission.latestRevision, profile);
-      const nextStatus = receipt.mode === 'vps_worker' && receipt.workerStatus === 'queued'
-        ? 'validated_applying'
-        : 'applied';
+      const nextStatus: MissionStatus =
+        receipt.mode === 'vps_worker' && receipt.workerStatus === 'queued'
+          ? 'validated_applying'
+          : 'applied';
+
+      if (clientMission && clientProfile) {
+        const updatedMission: Mission = {
+          ...mission,
+          status: nextStatus,
+          vpsDispatchReceipt: receipt,
+          updatedAt: new Date().toISOString(),
+        };
+        registerLiveMissionContext(updatedMission, profile);
+        res.json({ mission: updatedMission, receipt, nextStatus });
+        return;
+      }
+
       const updated = updateMissionStatus(mission.id, nextStatus, receipt);
       logAuditEvent(
         mission.id,
         'application_validated',
         `Validated "${mission.title}" (CV v${mission.latestRevision.version}) -> ${receipt.mode} [${receipt.referenceId}].`
       );
-      res.json({ mission: updated, receipt });
+      res.json({ mission: updated, receipt, nextStatus });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Validation dispatch failed.';
       res.status(502).json({ error: message });
     }
   });
 
-  // Skip / archive a mission
+  // Skip / archive a mission (legacy fallback)
   app.post('/api/missions/:id/skip', (req, res) => {
     const mission = getMissionById(req.params.id);
     if (!mission) {

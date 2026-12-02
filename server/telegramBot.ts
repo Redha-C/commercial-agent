@@ -13,6 +13,14 @@ import {
   sendTelegramTextMessage,
   sendTelegramValidationAlert,
 } from './integrations.ts';
+import type {
+  CvRevision,
+  DispatchReceipt,
+  MasterProfile,
+  Mission,
+  MissionStatus,
+  TelegramReceipt,
+} from '../src/shared/types.ts';
 
 interface TelegramUpdate {
   update_id?: number;
@@ -29,10 +37,68 @@ interface TelegramUpdate {
   };
 }
 
+export interface PendingTelegramMissionUpdate {
+  missionId: string;
+  updatedAt: string;
+  status?: MissionStatus;
+  latestRevision?: CvRevision | null;
+  revisions?: CvRevision[];
+  telegramSentAt?: string | null;
+  lastTelegramReceipt?: TelegramReceipt | null;
+  vpsDispatchReceipt?: DispatchReceipt | null;
+}
+
+// Live Firestore mission + profile context cached when alerts/revisions are dispatched
+const liveMissionContext = new Map<string, { mission: Mission; profile: MasterProfile }>();
+const pendingTelegramUpdates = new Map<string, PendingTelegramMissionUpdate>();
+
 // Tracks which mission the authorized owner is currently sending correction feedback for
 const pendingCorrectionByChat = new Map<string, string>();
 let pollingStarted = false;
 let lastUpdateOffset = 0;
+
+export function registerLiveMissionContext(mission: Mission, profile: MasterProfile): void {
+  if (!mission?.id || !profile?.fullName) return;
+  liveMissionContext.set(mission.id, { mission, profile });
+}
+
+export function listPendingTelegramUpdates(): PendingTelegramMissionUpdate[] {
+  return Array.from(pendingTelegramUpdates.values());
+}
+
+export function acknowledgePendingTelegramUpdates(missionIds: string[]): void {
+  for (const id of missionIds) {
+    pendingTelegramUpdates.delete(id);
+  }
+}
+
+function queuePendingUpdate(update: PendingTelegramMissionUpdate): void {
+  const existing = pendingTelegramUpdates.get(update.missionId);
+  pendingTelegramUpdates.set(update.missionId, {
+    ...(existing ?? {}),
+    ...update,
+  });
+}
+
+function resolveMissionAndProfile(missionId: string): {
+  mission: Mission | null;
+  profile: MasterProfile;
+  fromLiveCache: boolean;
+} {
+  const cached = liveMissionContext.get(missionId);
+  if (cached) {
+    return {
+      mission: cached.mission,
+      profile: cached.profile,
+      fromLiveCache: true,
+    };
+  }
+  return {
+    mission: getMissionById(missionId),
+    profile: getMasterProfile(),
+    fromLiveCache: false,
+  };
+}
 
 export async function processTelegramUpdate(
   update: TelegramUpdate,
@@ -53,7 +119,7 @@ export async function processTelegramUpdate(
 
     if (data.startsWith('validate:')) {
       const missionId = data.slice('validate:'.length).trim();
-      const mission = getMissionById(missionId);
+      const { mission, profile, fromLiveCache } = resolveMissionAndProfile(missionId);
       if (!mission || !mission.latestRevision) {
         await answerTelegramCallback(cb.id, 'Mission or tailored CV not found.');
         return { handled: true };
@@ -65,25 +131,41 @@ export async function processTelegramUpdate(
       }
 
       try {
-        const profile = getMasterProfile();
         const receipt = await dispatchToVpsWorker(mission, mission.latestRevision, profile);
-        const nextStatus =
+        const nextStatus: MissionStatus =
           receipt.mode === 'vps_worker' && receipt.workerStatus === 'queued'
             ? 'validated_applying'
             : 'applied';
-        updateMissionStatus(mission.id, nextStatus, receipt);
+
+        const updatedMission: Mission = {
+          ...mission,
+          status: nextStatus,
+          vpsDispatchReceipt: receipt,
+          updatedAt: new Date().toISOString(),
+        };
+        liveMissionContext.set(mission.id, { mission: updatedMission, profile });
+        queuePendingUpdate({
+          missionId: mission.id,
+          updatedAt: updatedMission.updatedAt,
+          status: nextStatus,
+          vpsDispatchReceipt: receipt,
+        });
+
+        if (!fromLiveCache && getMissionById(mission.id)) {
+          updateMissionStatus(mission.id, nextStatus, receipt);
+        }
         pendingCorrectionByChat.delete(incomingChatId);
 
         logAuditEvent(
           mission.id,
           'application_validated_telegram',
-          `Validated "${mission.title}" via Telegram inline button -> ${receipt.mode} [${receipt.referenceId}].`
+          `Validated "${mission.title}" (${profile.fullName}) via Telegram inline button -> ${receipt.mode} [${receipt.referenceId}].`
         );
 
         const confirmationText =
           receipt.mode === 'vps_worker'
-            ? `Validated & dispatched (${receipt.referenceId})\nRole: ${mission.title}\n${receipt.message}`
-            : `Validated (${receipt.referenceId})\nRole: ${mission.title}\nJob link: ${mission.jobUrl}\n\nReady-to-paste intro pitch:\n\n${mission.latestRevision.introPitch}`;
+            ? `Validated & dispatched (${receipt.referenceId})\nCandidate: ${profile.fullName}\nRole: ${mission.title}\n${receipt.message}`
+            : `Validated (${receipt.referenceId})\nCandidate: ${profile.fullName}\nRole: ${mission.title}\nJob link: ${mission.jobUrl}\n\nReady-to-paste intro pitch:\n\n${mission.latestRevision.introPitch}`;
 
         await answerTelegramCallback(
           cb.id,
@@ -100,7 +182,7 @@ export async function processTelegramUpdate(
 
     if (data.startsWith('correct:')) {
       const missionId = data.slice('correct:'.length).trim();
-      const mission = getMissionById(missionId);
+      const { mission } = resolveMissionAndProfile(missionId);
       if (!mission || !mission.latestRevision) {
         await answerTelegramCallback(cb.id, 'Mission or tailored CV not found.');
         return { handled: true };
@@ -148,7 +230,7 @@ export async function processTelegramUpdate(
       return { handled: false };
     }
 
-    const mission = getMissionById(pendingMissionId);
+    const { mission, profile, fromLiveCache } = resolveMissionAndProfile(pendingMissionId);
     if (!mission || !mission.latestRevision) {
       pendingCorrectionByChat.delete(incomingChatId);
       await sendTelegramTextMessage(incomingChatId, 'That mission is no longer available.');
@@ -158,26 +240,64 @@ export async function processTelegramUpdate(
     pendingCorrectionByChat.delete(incomingChatId);
     await sendTelegramTextMessage(
       incomingChatId,
-      `Applying your corrections to "${mission.title}" and generating CV v${mission.latestRevision.version + 1}…`
+      `Applying your corrections to "${mission.title}" for ${profile.fullName} and generating CV v${mission.latestRevision.version + 1}…`
     );
 
     try {
-      updateMissionStatus(mission.id, 'revision_requested');
-      const profile = getMasterProfile();
       const revised = await reviseCvForMission(mission, profile, mission.latestRevision, text);
-      const updated = saveRevision(mission.id, {
+      const nextVersion = mission.latestRevision.version + 1;
+      const nowIso = new Date().toISOString();
+      const newRevision: CvRevision = {
+        id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        missionId: mission.id,
+        version: nextVersion,
         userFeedback: text,
-        ...revised,
+        tailoredCv: revised.tailoredCv,
+        diffHighlights: revised.diffHighlights,
+        introPitch: revised.introPitch,
+        createdAt: nowIso,
+      };
+      const nextRevisions = [...(Array.isArray(mission.revisions) ? mission.revisions : []), newRevision].slice(-20);
+
+      let updatedMission: Mission = {
+        ...mission,
+        status: 'awaiting_validation',
+        latestRevision: newRevision,
+        revisions: nextRevisions,
+        updatedAt: nowIso,
+      };
+
+      const receipt = await sendTelegramValidationAlert(
+        updatedMission,
+        newRevision,
+        profile,
+        appBaseUrl
+      );
+
+      updatedMission = {
+        ...updatedMission,
+        telegramSentAt: receipt.sentAt,
+        lastTelegramReceipt: receipt,
+      };
+
+      liveMissionContext.set(mission.id, { mission: updatedMission, profile });
+      queuePendingUpdate({
+        missionId: mission.id,
+        updatedAt: nowIso,
+        status: 'awaiting_validation',
+        latestRevision: newRevision,
+        revisions: nextRevisions,
+        telegramSentAt: receipt.sentAt,
+        lastTelegramReceipt: receipt,
       });
 
-      if (updated.latestRevision) {
-        const receipt = await sendTelegramValidationAlert(
-          updated,
-          updated.latestRevision,
-          profile,
-          appBaseUrl
-        );
-        recordTelegramReceipt(updated.id, receipt);
+      if (!fromLiveCache && getMissionById(mission.id)) {
+        updateMissionStatus(mission.id, 'revision_requested');
+        saveRevision(mission.id, {
+          userFeedback: text,
+          ...revised,
+        });
+        recordTelegramReceipt(mission.id, receipt);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Revision failed.';

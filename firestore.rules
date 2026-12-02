@@ -1,0 +1,245 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isStringBounded(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalStringBounded(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalMap(data, field) {
+      return !(field in data) || data[field] == null || data[field] is map;
+    }
+
+    function isStringListBounded(listVal, maxItems) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    function isMapListBounded(listVal, maxItems) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() == 0 || listVal[0] is map);
+    }
+
+    function isValidMissionStatus(status) {
+      return status is string && status in [
+        'discovered',
+        'awaiting_validation',
+        'revision_requested',
+        'validated_applying',
+        'applied',
+        'skipped'
+      ];
+    }
+
+    function isValidMissionSource(source) {
+      return source is string && source in [
+        'seeded',
+        'collective_search',
+        'url_import'
+      ];
+    }
+
+    // --- Entity Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'fullName', 'title', 'email', 'phone', 'location',
+          'remotePreference', 'targetTjm', 'minTjm', 'availability',
+          'languages', 'linkedinUrl', 'summary', 'preferredRoles',
+          'skillGroups', 'experiences', 'certifications', 'education',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'fullName', 'title', 'email', 'phone', 'location',
+          'remotePreference', 'targetTjm', 'minTjm', 'availability',
+          'languages', 'linkedinUrl', 'summary', 'preferredRoles',
+          'skillGroups', 'experiences', 'certifications', 'education',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringBounded(data.fullName, 1, 140)
+        && isStringBounded(data.title, 0, 240)
+        && isStringBounded(data.email, 0, 180)
+        && isStringBounded(data.phone, 0, 60)
+        && isStringBounded(data.location, 0, 140)
+        && isStringBounded(data.remotePreference, 0, 200)
+        && data.targetTjm is number && data.targetTjm >= 0 && data.targetTjm <= 10000
+        && data.minTjm is number && data.minTjm >= 0 && data.minTjm <= 10000
+        && isStringBounded(data.availability, 0, 200)
+        && isStringBounded(data.languages, 0, 200)
+        && isStringBounded(data.linkedinUrl, 0, 300)
+        && isStringBounded(data.summary, 0, 4000)
+        && isStringListBounded(data.preferredRoles, 20)
+        && isMapListBounded(data.skillGroups, 20)
+        && isMapListBounded(data.experiences, 30)
+        && isStringListBounded(data.certifications, 30)
+        && isStringBounded(data.education, 0, 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMission(data, userId, missionId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'companyOrPartner', 'jobUrl', 'tjm',
+          'location', 'remotePolicy', 'stack', 'rawDescription', 'fitScore',
+          'fitSummary', 'status', 'source', 'revisions', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'companyOrPartner', 'jobUrl', 'tjm',
+          'location', 'remotePolicy', 'stack', 'rawDescription', 'fitScore',
+          'fitSummary', 'status', 'source', 'telegramSentAt',
+          'lastTelegramReceipt', 'vpsDispatchReceipt', 'latestRevision',
+          'revisions', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == missionId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringBounded(data.title, 1, 240)
+        && isStringBounded(data.companyOrPartner, 0, 200)
+        && isStringBounded(data.jobUrl, 1, 600)
+        && isStringBounded(data.tjm, 0, 100)
+        && isStringBounded(data.location, 0, 140)
+        && isStringBounded(data.remotePolicy, 0, 140)
+        && isStringListBounded(data.stack, 25)
+        && isStringBounded(data.rawDescription, 0, 10000)
+        && data.fitScore is number && data.fitScore >= 0 && data.fitScore <= 100
+        && isStringBounded(data.fitSummary, 0, 2000)
+        && isValidMissionStatus(data.status)
+        && isValidMissionSource(data.source)
+        && isOptionalStringBounded(data, 'telegramSentAt', 64)
+        && isOptionalMap(data, 'lastTelegramReceipt')
+        && isOptionalMap(data, 'vpsDispatchReceipt')
+        && isOptionalMap(data, 'latestRevision')
+        && isMapListBounded(data.revisions, 20)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (Private PII Master Profile) ---
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'title', 'email', 'phone', 'location',
+          'remotePreference', 'targetTjm', 'minTjm', 'availability',
+          'languages', 'linkedinUrl', 'summary', 'preferredRoles',
+          'skillGroups', 'experiences', 'certifications', 'education',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // --- Subcollection: /users/{userId}/missions/{missionId} ---
+      match /missions/{missionId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(missionId)
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        // Pillar 8: Secure list query enforcing resource.data.ownerId without get()/exists()
+        allow list: if isVerifiedOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(missionId)
+          && isValidMission(incoming(), userId, missionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(missionId)
+          && isValidMission(incoming(), userId, missionId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status != 'applied'
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            // Action 1: Save newly tailored or revised CV version
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'latestRevision', 'revisions', 'updatedAt'
+            ])
+            ||
+            // Action 2: Record Telegram delivery alert receipt
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'telegramSentAt', 'lastTelegramReceipt', 'updatedAt'
+            ])
+            ||
+            // Action 3: Record validation & VPS/Bootstrap dispatch or skip
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'vpsDispatchReceipt', 'updatedAt'
+            ])
+            ||
+            // Action 4: Combined sync update from Telegram bot callback
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'latestRevision', 'revisions', 'telegramSentAt',
+              'lastTelegramReceipt', 'vpsDispatchReceipt', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(missionId)
+          && existing().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+    }
+  }
+}

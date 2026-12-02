@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type, type GenerateContentResponse } from '@google/genai';
 import type {
   CvRevision,
   DiffHighlight,
@@ -9,6 +9,7 @@ import type {
 import { sanitizeHttpUrl } from './security.ts';
 
 const MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -25,6 +26,81 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function extractReadableGeminiError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw) as { error?: { message?: string; code?: number } };
+    if (parsed?.error?.message) {
+      return parsed.error.message;
+    }
+  } catch {
+    // Not raw JSON
+  }
+  return raw;
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const text = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    text.includes('503') ||
+    text.includes('unavailable') ||
+    text.includes('high demand') ||
+    text.includes('overloaded') ||
+    text.includes('429') ||
+    text.includes('resource_exhausted') ||
+    text.includes('timeout') ||
+    text.includes('econnreset')
+  );
+}
+
+async function withAttemptTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Model request timeout')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function generateWithRetry(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0]
+): Promise<GenerateContentResponse> {
+  const attemptPlan =
+    params.model === MODEL
+      ? [
+          { model: MODEL, timeoutMs: 22_000 },
+          { model: FALLBACK_MODEL, timeoutMs: 35_000 },
+        ]
+      : [{ model: params.model, timeoutMs: 35_000 }];
+
+  let lastErr: unknown;
+  for (let i = 0; i < attemptPlan.length; i++) {
+    const step = attemptPlan[i];
+    try {
+      return await withAttemptTimeout(
+        ai.models.generateContent({
+          ...params,
+          model: step.model,
+        }),
+        step.timeoutMs
+      );
+    } catch (err) {
+      lastErr = err;
+      if (i < attemptPlan.length - 1 && isTransientGeminiError(err)) {
+        continue;
+      }
+      throw new Error(extractReadableGeminiError(err));
+    }
+  }
+  throw new Error(extractReadableGeminiError(lastErr));
 }
 
 export interface DiscoveredMissionDraft {
@@ -187,10 +263,11 @@ export async function discoverCollectiveMissions(
     `Find 3 to 5 specific freelance missions from collective.work (or collective.work partner listings) with exact titles, daily rate/TJM if mentioned, location/remote policy, required technical stack, mission summary, and the exact URL.`,
   ].join('\n');
 
-  const groundedResponse = await ai.models.generateContent({
+  const groundedResponse = await generateWithRetry(ai, {
     model: MODEL,
     contents: searchPrompt,
     config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       tools: [{ googleSearch: {} }],
       systemInstruction:
         'You are a commercial mission scout for a Senior Freelance Data Engineer in France/Europe. Prioritize real listings found on collective.work and report exact details grounded in search results.',
@@ -232,10 +309,11 @@ export async function discoverCollectiveMissions(
     groundedResponse.text ?? 'No search notes returned.',
   ].join('\n');
 
-  const structuredResponse = await ai.models.generateContent({
+  const structuredResponse = await generateWithRetry(ai, {
     model: MODEL,
     contents: extractionPrompt,
     config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: MISSION_LIST_SCHEMA,
     },
@@ -261,12 +339,13 @@ export async function importMissionFromUrlOrBrief(
   let fetchedNotes = input.brief?.trim() ?? '';
 
   if (safeUrl) {
-    const urlReadResponse = await ai.models.generateContent({
+    const urlReadResponse = await generateWithRetry(ai, {
       model: MODEL,
       contents: `Read this freelance job posting URL and extract the full mission details (title, client/recruiter, TJM/rate, location, remote policy, required stack, responsibilities): ${safeUrl}${
         fetchedNotes ? `\n\nAdditional pasted notes:\n${fetchedNotes}` : ''
       }`,
       config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         tools: [{ urlContext: {} }],
       },
     });
@@ -279,7 +358,7 @@ export async function importMissionFromUrlOrBrief(
     throw new Error('Provide either a valid mission URL or a pasted mission brief.');
   }
 
-  const structured = await ai.models.generateContent({
+  const structured = await generateWithRetry(ai, {
     model: MODEL,
     contents: [
       `Extract one structured freelance Data Engineering mission object and evaluate candidate fit against the Master Profile.`,
@@ -298,6 +377,7 @@ export async function importMissionFromUrlOrBrief(
       fetchedNotes,
     ].join('\n'),
     config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: SINGLE_MISSION_SCHEMA,
     },
@@ -347,10 +427,11 @@ export async function tailorCvForMission(
     }),
   ].join('\n');
 
-  const response = await ai.models.generateContent({
+  const response = await generateWithRetry(ai, {
     model: MODEL,
     contents: prompt,
     config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: TAILORED_PACKAGE_SCHEMA,
     },
@@ -409,10 +490,11 @@ export async function reviseCvForMission(
     }),
   ].join('\n');
 
-  const response = await ai.models.generateContent({
+  const response = await generateWithRetry(ai, {
     model: MODEL,
     contents: prompt,
     config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: TAILORED_PACKAGE_SCHEMA,
     },
@@ -546,10 +628,11 @@ export async function extractMasterProfileFromCv(
     });
   }
 
-  const response = await ai.models.generateContent({
+  const response = await generateWithRetry(ai, {
     model: MODEL,
     contents: { parts },
     config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: MASTER_PROFILE_SCHEMA,
     },

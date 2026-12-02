@@ -1,0 +1,273 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private Master Data Engineer profile belonging strictly to the authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this profile.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Freelancer full name.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "title": {
+          "type": "string",
+          "description": "Professional headline.",
+          "maxLength": 240
+        },
+        "email": {
+          "type": "string",
+          "description": "Contact email address (PII).",
+          "maxLength": 180
+        },
+        "phone": {
+          "type": "string",
+          "description": "Contact phone number (PII).",
+          "maxLength": 60
+        },
+        "location": {
+          "type": "string",
+          "description": "Base city or country.",
+          "maxLength": 140
+        },
+        "remotePreference": {
+          "type": "string",
+          "description": "Remote or hybrid working terms.",
+          "maxLength": 200
+        },
+        "targetTjm": {
+          "type": "number",
+          "description": "Target daily rate in EUR."
+        },
+        "minTjm": {
+          "type": "number",
+          "description": "Minimum acceptable daily rate in EUR."
+        },
+        "availability": {
+          "type": "string",
+          "description": "Availability window for next mission.",
+          "maxLength": 200
+        },
+        "languages": {
+          "type": "string",
+          "description": "Spoken languages.",
+          "maxLength": 200
+        },
+        "linkedinUrl": {
+          "type": "string",
+          "description": "Optional LinkedIn URL.",
+          "maxLength": 300
+        },
+        "summary": {
+          "type": "string",
+          "description": "Executive summary baseline.",
+          "maxLength": 4000
+        },
+        "preferredRoles": {
+          "type": "array",
+          "description": "Bounded list of preferred freelance roles (max 20)."
+        },
+        "skillGroups": {
+          "type": "array",
+          "description": "Bounded list of categorized skill groups (max 20)."
+        },
+        "experiences": {
+          "type": "array",
+          "description": "Bounded list of past missions and roles (max 30)."
+        },
+        "certifications": {
+          "type": "array",
+          "description": "Bounded list of certifications (max 30)."
+        },
+        "education": {
+          "type": "string",
+          "description": "Education background.",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "fullName",
+        "title",
+        "email",
+        "phone",
+        "location",
+        "remotePreference",
+        "targetTjm",
+        "minTjm",
+        "availability",
+        "languages",
+        "linkedinUrl",
+        "summary",
+        "preferredRoles",
+        "skillGroups",
+        "experiences",
+        "certifications",
+        "education",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Mission": {
+      "title": "Mission",
+      "description": "A Collective.work opportunity tracked by the user, including tailored CV revisions and Telegram/VPS receipts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Mission identifier.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this mission.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Mission job title.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "companyOrPartner": {
+          "type": "string",
+          "description": "Client or recruiting partner name.",
+          "maxLength": 200
+        },
+        "jobUrl": {
+          "type": "string",
+          "description": "Direct Collective.work job link.",
+          "maxLength": 600
+        },
+        "tjm": {
+          "type": "string",
+          "description": "Displayed TJM range.",
+          "maxLength": 100
+        },
+        "location": {
+          "type": "string",
+          "description": "Mission location.",
+          "maxLength": 140
+        },
+        "remotePolicy": {
+          "type": "string",
+          "description": "Remote or hybrid policy.",
+          "maxLength": 140
+        },
+        "stack": {
+          "type": "array",
+          "description": "Bounded list of required technologies (max 25)."
+        },
+        "rawDescription": {
+          "type": "string",
+          "description": "Mission description text.",
+          "maxLength": 10000
+        },
+        "fitScore": {
+          "type": "number",
+          "description": "Fit score 0-100."
+        },
+        "fitSummary": {
+          "type": "string",
+          "description": "Concise match rationale.",
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "discovered",
+            "awaiting_validation",
+            "revision_requested",
+            "validated_applying",
+            "applied",
+            "skipped"
+          ],
+          "description": "Mission lifecycle state."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["seeded", "collective_search", "url_import"],
+          "description": "Origin of the mission."
+        },
+        "telegramSentAt": {
+          "type": "string",
+          "description": "ISO timestamp when Telegram alert was sent (or null)."
+        },
+        "lastTelegramReceipt": {
+          "type": "object",
+          "description": "Latest Telegram delivery receipt map (or null)."
+        },
+        "vpsDispatchReceipt": {
+          "type": "object",
+          "description": "Latest VPS / bootstrap dispatch receipt map (or null)."
+        },
+        "latestRevision": {
+          "type": "object",
+          "description": "Latest tailored CV revision map (or null)."
+        },
+        "revisions": {
+          "type": "array",
+          "description": "Bounded revision history (max 20)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "companyOrPartner",
+        "jobUrl",
+        "tjm",
+        "location",
+        "remotePolicy",
+        "stack",
+        "rawDescription",
+        "fitScore",
+        "fitSummary",
+        "status",
+        "source",
+        "revisions",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user's private Master Data Engineer profile (contains PII: email, phone)."
+    },
+    "/users/{userId}/missions/{missionId}": {
+      "schema": { "$ref": "#/entities/Mission" },
+      "description": "User-scoped Collective.work missions, tailored CV revisions, and Telegram/VPS receipts."
+    }
+  }
+}

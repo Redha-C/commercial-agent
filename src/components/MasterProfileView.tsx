@@ -4,6 +4,7 @@ import {
   Check,
   FileUp,
   Loader2,
+  LogOut,
   Plus,
   Save,
   Trash2,
@@ -15,7 +16,10 @@ import { importProfileFromCv } from '../utils/api';
 
 interface MasterProfileViewProps {
   profile: MasterProfile;
+  userEmail?: string;
   onSave: (updated: MasterProfile) => Promise<void>;
+  onImported?: (imported: MasterProfile) => Promise<void>;
+  onSignOut?: () => Promise<void>;
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -31,10 +35,17 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-export function MasterProfileView({ profile, onSave }: MasterProfileViewProps) {
+export function MasterProfileView({
+  profile,
+  userEmail,
+  onSave,
+  onImported,
+  onSignOut,
+}: MasterProfileViewProps) {
   const [draft, setDraft] = useState<MasterProfile>(profile);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Existing CV importer state
   const [showImporter, setShowImporter] = useState(false);
@@ -51,12 +62,19 @@ export function MasterProfileView({ profile, onSave }: MasterProfileViewProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveError(null);
+    if (!draft.fullName.trim()) {
+      setSaveError('Full name is required before saving.');
+      return;
+    }
     setSaving(true);
     try {
       await onSave(draft);
       setPrefilledNotice(null);
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2200);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Unable to save Master Profile.');
     } finally {
       setSaving(false);
     }
@@ -101,13 +119,16 @@ export function MasterProfileView({ profile, onSave }: MasterProfileViewProps) {
         payload = { rawText: pastedCvText.trim() };
       }
 
-      const { profile: extracted } = await importProfileFromCv(payload);
+      const { profile: extracted } = await importProfileFromCv(payload, draft);
       setDraft(extracted);
+      if (onImported) {
+        await onImported(extracted);
+      }
       setShowImporter(false);
       setSelectedFile(null);
       setPastedCvText('');
       setPrefilledNotice(
-        `Pre-filled ${extracted.experiences.length} missions and ${extracted.skillGroups.length} skill groups from your CV. Review your TJM & details below, then click Save Master Profile.`
+        `Imported and permanently saved ${extracted.experiences.length} missions and ${extracted.skillGroups.length} skill groups from your CV. Fine-tune your TJM or details below anytime.`
       );
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Unable to extract profile from CV.');
@@ -149,18 +170,47 @@ export function MasterProfileView({ profile, onSave }: MasterProfileViewProps) {
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-6">
+    <form onSubmit={handleSubmit} noValidate className="space-y-6">
+      {saveError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs text-[#B91C1C]"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{saveError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSaveError(null)}
+            aria-label="Dismiss save error"
+            className="text-[#B91C1C] hover:opacity-75"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E2E8F0] pb-4">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">
             Master Data Engineer Profile
           </h1>
           <p className="mt-1 text-xs text-[#64748B]">
-            Canonical source of truth used by the tailoring agent—every tailored CV and diff highlight is strictly grounded in these facts.
+            Canonical source of truth synced permanently to Firestore{userEmail ? ` (${userEmail})` : ''}—every tailored CV and Telegram PDF is grounded in these facts.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={() => void onSignOut()}
+              className="inline-flex min-h-[42px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-medium text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A]"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              Sign Out
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -363,7 +413,8 @@ export function MasterProfileView({ profile, onSave }: MasterProfileViewProps) {
           <div>
             <label className="block text-xs font-medium text-[#475569]">Email</label>
             <input
-              type="email"
+              type="text"
+              inputMode="email"
               value={draft.email}
               onChange={(e) => setDraft({ ...draft, email: e.target.value })}
               className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
@@ -391,8 +442,6 @@ export function MasterProfileView({ profile, onSave }: MasterProfileViewProps) {
             <label className="block text-xs font-medium text-[#475569]">Target TJM (€/day)</label>
             <input
               type="number"
-              min={200}
-              max={2500}
               value={draft.targetTjm}
               onChange={(e) => setDraft({ ...draft, targetTjm: Number(e.target.value) || 0 })}
               className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
@@ -402,8 +451,6 @@ export function MasterProfileView({ profile, onSave }: MasterProfileViewProps) {
             <label className="block text-xs font-medium text-[#475569]">Minimum TJM (€/day)</label>
             <input
               type="number"
-              min={200}
-              max={2500}
               value={draft.minTjm}
               onChange={(e) => setDraft({ ...draft, minTjm: Number(e.target.value) || 0 })}
               className="mt-1.5 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 font-mono text-sm text-[#0F172A] tabular-nums focus:border-[#1D4ED8] focus:outline-none"

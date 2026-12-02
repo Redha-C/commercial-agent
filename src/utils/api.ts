@@ -1,11 +1,36 @@
 import type {
-  AuditEvent,
+  CvRevision,
   DispatchReceipt,
   IntegrationStatus,
   MasterProfile,
   Mission,
+  MissionStatus,
   TelegramReceipt,
 } from '../shared/types';
+
+export interface MissionDraftInput {
+  title: string;
+  companyOrPartner: string;
+  jobUrl: string;
+  tjm: string;
+  location: string;
+  remotePolicy: string;
+  stack: string[];
+  rawDescription: string;
+  fitScore: number;
+  fitSummary: string;
+}
+
+export interface PendingTelegramUpdate {
+  missionId: string;
+  updatedAt: string;
+  status?: MissionStatus;
+  latestRevision?: CvRevision | null;
+  revisions?: CvRevision[];
+  telegramSentAt?: string | null;
+  lastTelegramReceipt?: TelegramReceipt | null;
+  vpsDispatchReceipt?: DispatchReceipt | null;
+}
 
 export function safeExternalHref(raw: string | null | undefined): string {
   if (!raw) return 'https://www.collective.work/en/jobs';
@@ -20,15 +45,29 @@ export function safeExternalHref(raw: string | null | undefined): string {
   return 'https://www.collective.work/en/jobs';
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  });
+async function requestJson<T>(url: string, init?: RequestInit, timeoutMs = 65_000): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('The AI request timed out after 65 seconds. Please click again to retry.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
 
   const text = await response.text();
   let payload: unknown = null;
@@ -45,7 +84,10 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     const errMsg =
-      payload && typeof payload === 'object' && 'error' in payload && typeof (payload as { error?: unknown }).error === 'string'
+      payload &&
+      typeof payload === 'object' &&
+      'error' in payload &&
+      typeof (payload as { error?: unknown }).error === 'string'
         ? (payload as { error: string }).error
         : `Request failed (${response.status})`;
     throw new Error(errMsg);
@@ -62,90 +104,91 @@ export async function fetchStatus(): Promise<{ ok: boolean; integrations: Integr
   return requestJson('/api/status');
 }
 
-export async function fetchProfile(): Promise<MasterProfile> {
-  return requestJson('/api/profile');
-}
-
-export async function updateProfile(profile: MasterProfile): Promise<MasterProfile> {
-  return requestJson('/api/profile', {
-    method: 'PUT',
-    body: JSON.stringify(profile),
-  });
-}
-
-export async function importProfileFromCv(input: {
-  fileBase64?: string;
-  mimeType?: string;
-  rawText?: string;
-}): Promise<{ profile: MasterProfile }> {
+export async function importProfileFromCv(
+  input: {
+    fileBase64?: string;
+    mimeType?: string;
+    rawText?: string;
+  },
+  currentProfile?: MasterProfile
+): Promise<{ profile: MasterProfile }> {
   return requestJson('/api/profile/import-cv', {
     method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({ ...input, profile: currentProfile }),
   });
 }
 
-export async function fetchMissions(): Promise<{ missions: Mission[]; auditEvents: AuditEvent[] }> {
-  return requestJson('/api/missions');
-}
-
-export async function discoverMissions(query: string): Promise<{
-  created: Mission[];
+export async function discoverMissions(
+  query: string,
+  profile: MasterProfile
+): Promise<{
+  drafts: MissionDraftInput[];
   sources: Array<{ title: string; uri: string }>;
-  missions: Mission[];
 }> {
   return requestJson('/api/missions/discover', {
     method: 'POST',
-    body: JSON.stringify({ query }),
+    body: JSON.stringify({ query, profile }),
   });
 }
 
-export async function importMission(input: { url?: string; brief?: string }): Promise<{
-  mission: Mission;
-  missions: Mission[];
-}> {
+export async function importMission(
+  input: { url?: string; brief?: string },
+  profile: MasterProfile
+): Promise<{ draft: MissionDraftInput }> {
   return requestJson('/api/missions/import', {
     method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({ ...input, profile }),
   });
 }
 
-export async function tailorMissionCv(missionId: string): Promise<Mission> {
-  return requestJson(`/api/missions/${encodeURIComponent(missionId)}/tailor`, {
+export async function tailorMissionCv(
+  mission: Mission,
+  profile: MasterProfile
+): Promise<{ mission: Mission; revision: CvRevision }> {
+  return requestJson(`/api/missions/${encodeURIComponent(mission.id)}/tailor`, {
     method: 'POST',
+    body: JSON.stringify({ mission, profile }),
   });
 }
 
-export async function reviseMissionCv(missionId: string, feedback: string): Promise<Mission> {
-  return requestJson(`/api/missions/${encodeURIComponent(missionId)}/revise`, {
+export async function reviseMissionCv(
+  mission: Mission,
+  profile: MasterProfile,
+  feedback: string
+): Promise<{ mission: Mission; revision: CvRevision }> {
+  return requestJson(`/api/missions/${encodeURIComponent(mission.id)}/revise`, {
     method: 'POST',
-    body: JSON.stringify({ feedback }),
+    body: JSON.stringify({ mission, profile, feedback }),
   });
 }
 
 export async function sendTelegramAlert(
-  missionId: string
+  mission: Mission,
+  profile: MasterProfile
 ): Promise<{ mission: Mission; receipt: TelegramReceipt }> {
-  return requestJson(`/api/missions/${encodeURIComponent(missionId)}/telegram-alert`, {
+  return requestJson(`/api/missions/${encodeURIComponent(mission.id)}/telegram-alert`, {
     method: 'POST',
+    body: JSON.stringify({ mission, profile }),
   });
 }
 
 export async function validateAndApplyMission(
-  missionId: string
-): Promise<{ mission: Mission; receipt: DispatchReceipt }> {
-  return requestJson(`/api/missions/${encodeURIComponent(missionId)}/validate`, {
+  mission: Mission,
+  profile: MasterProfile
+): Promise<{ mission: Mission; receipt: DispatchReceipt; nextStatus: MissionStatus }> {
+  return requestJson(`/api/missions/${encodeURIComponent(mission.id)}/validate`, {
     method: 'POST',
+    body: JSON.stringify({ mission, profile }),
   });
 }
 
-export async function skipMission(missionId: string): Promise<Mission> {
-  return requestJson(`/api/missions/${encodeURIComponent(missionId)}/skip`, {
-    method: 'POST',
-  });
+export async function fetchPendingTelegramUpdates(): Promise<{ updates: PendingTelegramUpdate[] }> {
+  return requestJson('/api/telegram/pending-updates');
 }
 
-export async function removeMission(missionId: string): Promise<{ ok: boolean }> {
-  return requestJson(`/api/missions/${encodeURIComponent(missionId)}`, {
-    method: 'DELETE',
+export async function ackPendingTelegramUpdates(missionIds: string[]): Promise<{ ok: boolean }> {
+  return requestJson('/api/telegram/pending-updates/ack', {
+    method: 'POST',
+    body: JSON.stringify({ missionIds }),
   });
 }
